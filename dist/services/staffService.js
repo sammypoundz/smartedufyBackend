@@ -197,8 +197,18 @@ exports.staffService = {
                         // Auto-create a default "A" arm when the class has none yet.
                         const armId = await (0, exports.ensureArmForClass)(tx, subj.class, tenantId);
                         if (subject && armId) {
-                            await tx.subjectArm.create({
-                                data: {
+                            // Upsert so an already-existing SubjectArm row (e.g. created
+                            // for another teacher) doesn't violate the unique constraint.
+                            await tx.subjectArm.upsert({
+                                where: {
+                                    schoolId_subjectId_armId: {
+                                        schoolId: tenantId,
+                                        subjectId: subject.id,
+                                        armId,
+                                    },
+                                },
+                                update: { teacherId: teacher.id },
+                                create: {
                                     subjectId: subject.id,
                                     armId,
                                     teacherId: teacher.id,
@@ -275,13 +285,17 @@ exports.staffService = {
                     });
                 }
             }
-            // Clear existing assignments (tenant-scoped)
+            // Clear existing assignments (tenant-scoped).
+            // NOTE: SubjectArm rows are detached (teacherId set to null) rather than
+            // deleted — the subject+arm row itself must survive because it carries
+            // the unique (schoolId, subjectId, armId) identity used elsewhere.
             await db_1.default.arm.updateMany({
                 where: { teacherId: teacher.id, schoolId: tenantId },
                 data: { teacherId: null },
             });
-            await db_1.default.subjectArm.deleteMany({
+            await db_1.default.subjectArm.updateMany({
                 where: { teacherId: teacher.id, schoolId: tenantId },
+                data: { teacherId: null },
             });
             // Class teacher assignment (auto-creates a default "A" arm when the
             // class has none yet so the form teacher always lands on a real arm)
@@ -303,8 +317,20 @@ exports.staffService = {
                     // Auto-create a default "A" arm when the class has none yet.
                     const armId = await (0, exports.ensureArmForClass)(db_1.default, subj.class, tenantId);
                     if (subject && armId) {
-                        await db_1.default.subjectArm.create({
-                            data: {
+                        // Upsert: a SubjectArm row for this subject+arm may already exist
+                        // (unassigned or held by another teacher). Creating it again would
+                        // violate @@unique([schoolId, subjectId, armId]) and 500 the
+                        // request — attach this teacher to the row instead.
+                        await db_1.default.subjectArm.upsert({
+                            where: {
+                                schoolId_subjectId_armId: {
+                                    schoolId: tenantId,
+                                    subjectId: subject.id,
+                                    armId,
+                                },
+                            },
+                            update: { teacherId: teacher.id },
+                            create: {
                                 subjectId: subject.id,
                                 armId,
                                 teacherId: teacher.id,

@@ -53,6 +53,7 @@ const pdfUtils_1 = require("../services/pdfUtils");
 const pdf_lib_1 = require("pdf-lib");
 const reportCardRenderService_1 = require("../services/reportCardRenderService");
 const tokenGate_1 = require("../services/tokenGate");
+const defaultReportTemplateService_1 = require("../services/defaultReportTemplateService");
 const aiUsageService_1 = require("../services/aiUsageService");
 void aiUsageService_1.logAiUsage;
 const router = (0, express_1.Router)();
@@ -404,6 +405,17 @@ router.delete("/report-templates/:id", auth_1.authMiddleware, (0, auth_1.privile
         handleError(res, err, "Delete failed");
     }
 });
+/** POST /api/report-templates/:id/default — make the approved template the school fallback. */
+router.post("/report-templates/:id/default", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const tenantId = requireTenant(req);
+        const template = await reportTemplateService_1.reportTemplateService.setDefault(getString(req.params.id), tenantId);
+        res.json(template);
+    }
+    catch (err) {
+        handleError(res, err, "Could not set the default template");
+    }
+});
 /** GET /api/report-templates/:id/preview — HTML preview bound with sample data. */
 router.get("/report-templates/:id/preview", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
@@ -435,7 +447,7 @@ function sampleData() {
         student: {
             name: esc("Adaeze Okafor"),
             admissionNumber: esc("STU-2025-0017"),
-            photoUrl: "",
+            photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E",
             gender: "Female",
             className: "JSS 2",
             armName: "A",
@@ -448,6 +460,9 @@ function sampleData() {
                 {
                     subject: "Mathematics",
                     ca: "38",
+                    ca1: "18",
+                    ca2: "20",
+                    ca3: "0",
                     exam: "55",
                     total: "93",
                     grade: "A",
@@ -456,6 +471,9 @@ function sampleData() {
                 {
                     subject: "English Language",
                     ca: "32",
+                    ca1: "15",
+                    ca2: "17",
+                    ca3: "0",
                     exam: "48",
                     total: "80",
                     grade: "B",
@@ -464,6 +482,9 @@ function sampleData() {
                 {
                     subject: "Basic Science",
                     ca: "30",
+                    ca1: "14",
+                    ca2: "16",
+                    ca3: "0",
                     exam: "45",
                     total: "75",
                     grade: "B",
@@ -472,6 +493,9 @@ function sampleData() {
                 {
                     subject: "Social Studies",
                     ca: "26",
+                    ca1: "12",
+                    ca2: "14",
+                    ca3: "0",
                     exam: "42",
                     total: "68",
                     grade: "C",
@@ -480,6 +504,9 @@ function sampleData() {
                 {
                     subject: "Civic Education",
                     ca: "34",
+                    ca1: "16",
+                    ca2: "18",
+                    ca3: "0",
                     exam: "50",
                     total: "84",
                     grade: "A",
@@ -488,6 +515,9 @@ function sampleData() {
                 {
                     subject: "Computer Studies",
                     ca: "36",
+                    ca1: "17",
+                    ca2: "19",
+                    ca3: "0",
                     exam: "52",
                     total: "88",
                     grade: "A",
@@ -500,15 +530,57 @@ function sampleData() {
             overallGrade: "A",
             position: "3rd",
             studentCount: "24",
+            highestAverage: "88.0",
+            lowestAverage: "68.0",
+            classAverage: "81.3",
         },
         remarks: {
+            teacherName: "Precious Agwu",
             teacher: "A hardworking and diligent student. Keep it up.",
+            principalName: "Godswill Uche Chira",
             principal: "An excellent result. Promoted to the next class.",
         },
         signatures: { teacher: "", principal: "", stamp: "" },
+        grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
         generated: { date: new Date().toLocaleDateString("en-GB") },
     };
 }
+/**
+ * POST /api/report-templates/create-default - one-click DEFAULT template.
+ * Idempotent: creates the school default report card template (approved,
+ * pre-filled with the school name/logo/address/phone/email) only if one
+ * does not already exist. No AI tokens are charged.
+ */
+router.post("/report-templates/create-default", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const user = requireAuth(req);
+        const tenantId = requireTenant(req);
+        const { created, template } = await defaultReportTemplateService_1.defaultReportTemplateService.ensureDefault(tenantId, user.id);
+        res.status(created ? 201 : 200).json({ created, template });
+    }
+    catch (err) {
+        handleError(res, err, "Could not create the default template");
+    }
+});
+/**
+ * PUT /api/report-templates/:id/editor - Template Editor save.
+ * Persists manually edited HTML/CSS from the Report Designer editor
+ * (sanitised + version-bumped; the previous version is archived).
+ */
+router.put("/report-templates/:id/editor", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const tenantId = requireTenant(req);
+        const htmlTemplate = req.body.htmlTemplate === undefined ? undefined : String(req.body.htmlTemplate);
+        const cssTemplate = req.body.cssTemplate === undefined ? undefined : String(req.body.cssTemplate);
+        if (htmlTemplate === undefined && cssTemplate === undefined)
+            return res.status(400).json({ error: "Nothing to save" });
+        const saved = await defaultReportTemplateService_1.defaultReportTemplateService.saveEdits(getString(req.params.id), tenantId, { htmlTemplate, cssTemplate });
+        res.json(saved);
+    }
+    catch (err) {
+        handleError(res, err, "Editor save failed");
+    }
+});
 // ============================ Assignment endpoints ============================
 /** POST /api/report-templates/:id/assign — Step 6. */
 router.post("/report-templates/:id/assign", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {

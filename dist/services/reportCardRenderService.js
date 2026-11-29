@@ -34,7 +34,7 @@ async function buildTemplateData(opts) {
     const student = await prisma_1.default.student.findUnique({
         where: { id: opts.studentId },
         include: {
-            class: { select: { name: true } },
+            class: { select: { name: true, gradingScaleGroupId: true } },
             arm: { select: { letter: true } },
         },
     });
@@ -87,8 +87,13 @@ async function buildTemplateData(opts) {
              */
             sn: String(rowIndex),
             studentName: subjectName,
-            ca1: ca,
-            ca2: "",
+            ca1: String(r.ca1),
+            ca2: String(r.ca2),
+            ca3: String(r.ca3),
+            position: "—",
+            lowestInClass: "—",
+            highestInClass: "—",
+            classAverage: "—",
         };
     });
     const totalScore = rows.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
@@ -97,6 +102,9 @@ async function buildTemplateData(opts) {
     // Class position + size: rank students in the same arm by total score.
     let position = "—";
     let studentCount = "—";
+    let highestAverage = "—";
+    let lowestAverage = "—";
+    let classAverage = "—";
     if (student.armId) {
         const armResults = await prisma_1.default.result.findMany({
             where: {
@@ -104,13 +112,36 @@ async function buildTemplateData(opts) {
                 term: opts.term,
                 academicYearId: opts.academicSessionId,
             },
-            select: { studentId: true, total: true },
+            select: { studentId: true, subjectId: true, total: true },
         });
         const totals = new Map();
+        const subjectScores = new Map();
         for (const r of armResults)
             totals.set(r.studentId, (totals.get(r.studentId) || 0) + r.total);
+        for (const r of armResults) {
+            const scores = subjectScores.get(r.subjectId) || [];
+            scores.push(r.total);
+            subjectScores.set(r.subjectId, scores);
+        }
         const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1]);
         studentCount = String(ranked.length);
+        const studentAverages = [...totals.values()].map((total) => subjectCount > 0 ? total / subjectCount : 0);
+        if (studentAverages.length) {
+            highestAverage = Math.max(...studentAverages).toFixed(1);
+            lowestAverage = Math.min(...studentAverages).toFixed(1);
+            classAverage = (studentAverages.reduce((sum, value) => sum + value, 0) / studentAverages.length).toFixed(1);
+        }
+        for (const row of rows) {
+            const result = results.find((item) => item.subject?.name === row.subject);
+            if (!result)
+                continue;
+            const scores = subjectScores.get(result.subjectId) || [];
+            if (scores.length) {
+                row.lowestInClass = String(Math.min(...scores));
+                row.highestInClass = String(Math.max(...scores));
+                row.classAverage = (scores.reduce((sum, value) => sum + value, 0) / scores.length).toFixed(1);
+            }
+        }
         const idx = ranked.findIndex(([sid]) => sid === opts.studentId);
         if (idx >= 0)
             position = ordinal(idx + 1);
@@ -129,6 +160,18 @@ async function buildTemplateData(opts) {
         void termName;
     }
     const overall = average > 0 ? await gradeFor(average, student.classId) : "—";
+    let gradeDetails = "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40";
+    const gradeScales = await prisma_1.default.gradingScale.findMany({
+        where: student.class?.gradingScaleGroupId
+            ? { groupId: student.class.gradingScaleGroupId }
+            : { groupId: null },
+        orderBy: { minScore: "desc" },
+    });
+    if (gradeScales.length) {
+        gradeDetails = gradeScales
+            .map((scale) => `${scale.grade} = ${scale.minScore}–${scale.maxScore}`)
+            .join(", ");
+    }
     const termInfo = await prisma_1.default.term.findFirst({
         where: {
             academicYearId: opts.academicSessionId,
@@ -147,9 +190,7 @@ async function buildTemplateData(opts) {
         student: {
             name: esc(student.name),
             admissionNumber: esc(student.admissionNumber || ""),
-            // The User model has no photo field; student photo isn't stored yet, so
-            // photoUrl binds to an empty string (the template's <img> simply hides).
-            photoUrl: "",
+            photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E",
             gender: esc(student.gender),
             className: esc(student.class?.name || ""),
             armName: esc(student.arm?.letter || ""),
@@ -172,12 +213,16 @@ async function buildTemplateData(opts) {
             overallGrade: overall,
             position,
             studentCount,
+            highestAverage,
+            lowestAverage,
+            classAverage,
             // Subjects offered this term, in table order — bindable as
             // {{results.subjectList}} for templates that list them under the table.
             subjectList: rows.map((r) => r.subject).join(", "),
         },
-        remarks: { teacher: "", principal: "" },
+        remarks: { teacherName: "", teacher: "", principalName: "", principal: "" },
         signatures: { teacher: "", principal: "", stamp: "" },
+        grade: { details: gradeDetails },
         generated: { date: new Date().toLocaleDateString("en-GB") },
     };
 }

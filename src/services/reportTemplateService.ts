@@ -88,13 +88,14 @@ export const reportTemplateService = {
   /** List all templates for the current school (summary — no heavy HTML payloads). */
   async list(schoolId: string) {
     return prisma.reportCardTemplate.findMany({
-      where: { schoolId, isDefault: false },
+      where: { schoolId },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
         name: true,
         description: true,
         status: true,
+        isDefault: true,
         academicLevel: true,
         originalFileUrl: true,
         originalFileType: true,
@@ -214,6 +215,29 @@ export const reportTemplateService = {
     data: { name?: string; description?: string; academicLevel?: string },
   ) {
     return prisma.reportCardTemplate.update({ where: { id }, data });
+  },
+
+  async setDefault(id: string, schoolId: string) {
+    const template = await prisma.reportCardTemplate.findFirst({
+      where: { id, schoolId },
+      select: { id: true, status: true, htmlTemplate: true },
+    });
+    if (!template)
+      throw Object.assign(new Error("Template not found"), { status: 404 });
+    if (template.status !== "APPROVED" || !template.htmlTemplate)
+      throw Object.assign(
+        new Error("Only an approved template can be set as the default"),
+        { status: 400 },
+      );
+
+    await prisma.reportCardTemplate.updateMany({
+      where: { schoolId, isDefault: true },
+      data: { isDefault: false },
+    });
+    return prisma.reportCardTemplate.update({
+      where: { id, schoolId },
+      data: { isDefault: true },
+    });
   },
 
   /** Delete allowed only when no active assignments reference the template. */
@@ -356,7 +380,11 @@ export const reportTemplateService = {
     );
     const chosen =
       specific || relevant.find((a) => a.assignmentType === "ALL_TERMS");
-    if (!chosen) return null;
+    if (!chosen) {
+      return prisma.reportCardTemplate.findFirst({
+        where: { schoolId, isDefault: true, status: "APPROVED" },
+      });
+    }
     return prisma.reportCardTemplate.findFirst({
       where: { id: chosen.templateId, schoolId, status: "APPROVED" },
     });

@@ -494,6 +494,25 @@ router.delete(
   },
 );
 
+/** POST /api/report-templates/:id/default — make the approved template the school fallback. */
+router.post(
+  "/report-templates/:id/default",
+  authMiddleware,
+  privilegeGuard("reports"),
+  async (req: Request, res: Response) => {
+    try {
+      const tenantId = requireTenant(req);
+      const template = await reportTemplateService.setDefault(
+        getString(req.params.id),
+        tenantId,
+      );
+      res.json(template);
+    } catch (err: any) {
+      handleError(res, err, "Could not set the default template");
+    }
+  },
+);
+
 /** GET /api/report-templates/:id/preview — HTML preview bound with sample data. */
 router.get(
   "/report-templates/:id/preview",
@@ -533,7 +552,7 @@ function sampleData(): any {
     student: {
       name: esc("Adaeze Okafor"),
       admissionNumber: esc("STU-2025-0017"),
-      photoUrl: "",
+      photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E",
       gender: "Female",
       className: "JSS 2",
       armName: "A",
@@ -546,6 +565,9 @@ function sampleData(): any {
         {
           subject: "Mathematics",
           ca: "38",
+          ca1: "18",
+          ca2: "20",
+          ca3: "0",
           exam: "55",
           total: "93",
           grade: "A",
@@ -554,6 +576,9 @@ function sampleData(): any {
         {
           subject: "English Language",
           ca: "32",
+          ca1: "15",
+          ca2: "17",
+          ca3: "0",
           exam: "48",
           total: "80",
           grade: "B",
@@ -562,6 +587,9 @@ function sampleData(): any {
         {
           subject: "Basic Science",
           ca: "30",
+          ca1: "14",
+          ca2: "16",
+          ca3: "0",
           exam: "45",
           total: "75",
           grade: "B",
@@ -570,6 +598,9 @@ function sampleData(): any {
         {
           subject: "Social Studies",
           ca: "26",
+          ca1: "12",
+          ca2: "14",
+          ca3: "0",
           exam: "42",
           total: "68",
           grade: "C",
@@ -578,6 +609,9 @@ function sampleData(): any {
         {
           subject: "Civic Education",
           ca: "34",
+          ca1: "16",
+          ca2: "18",
+          ca3: "0",
           exam: "50",
           total: "84",
           grade: "A",
@@ -586,6 +620,9 @@ function sampleData(): any {
         {
           subject: "Computer Studies",
           ca: "36",
+          ca1: "17",
+          ca2: "19",
+          ca3: "0",
           exam: "52",
           total: "88",
           grade: "A",
@@ -598,12 +635,18 @@ function sampleData(): any {
       overallGrade: "A",
       position: "3rd",
       studentCount: "24",
+      highestAverage: "88.0",
+      lowestAverage: "68.0",
+      classAverage: "81.3",
     },
     remarks: {
+      teacherName: "Precious Agwu",
       teacher: "A hardworking and diligent student. Keep it up.",
+      principalName: "Godswill Uche Chira",
       principal: "An excellent result. Promoted to the next class.",
     },
     signatures: { teacher: "", principal: "", stamp: "" },
+    grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
     generated: { date: new Date().toLocaleDateString("en-GB") },
   };
 }

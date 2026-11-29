@@ -10,6 +10,19 @@ const addToArmSchema = zod_1.z.object({
     name: zod_1.z.string().optional(),
     teacherId: zod_1.z.string().optional(),
 });
+const bulkCreateSubjectsSchema = zod_1.z.object({
+    subjects: zod_1.z
+        .array(zod_1.z.object({
+        name: zod_1.z.string().min(1),
+        description: zod_1.z.string().optional(),
+    }))
+        .min(1),
+});
+const bulkAssignSchema = zod_1.z.object({
+    subjectIds: zod_1.z.array(zod_1.z.string()).min(1),
+    armIds: zod_1.z.array(zod_1.z.string()).min(1),
+    teacherId: zod_1.z.string().optional(),
+});
 const updateArmSubjectSchema = zod_1.z.object({
     teacherId: zod_1.z.string().optional(),
 });
@@ -155,6 +168,38 @@ exports.subjectController = {
                 return res.status(400).json({ error: err.errors });
             }
             res.status(500).json({ error: 'Failed to add subject to arm' });
+        }
+    },
+    bulkCreate: async (req, res) => {
+        try {
+            const { subjects } = bulkCreateSubjectsSchema.parse(req.body);
+            const results = await subjectService_1.subjectService.bulkCreate(subjects);
+            const created = results.filter((r) => r.status === 'created').length;
+            const duplicates = results.filter((r) => r.status !== 'created').length;
+            res.status(201).json({ results, created, duplicates });
+        }
+        catch (err) {
+            console.error('Bulk create subjects error:', err);
+            if (err.name === 'ZodError') {
+                return res.status(400).json({ error: err.errors });
+            }
+            res.status(500).json({ error: 'Failed to bulk create subjects' });
+        }
+    },
+    bulkAssignToArms: async (req, res) => {
+        try {
+            const { subjectIds, armIds, teacherId } = bulkAssignSchema.parse(req.body);
+            const results = await subjectService_1.subjectService.bulkLinkToArms(subjectIds, armIds, teacherId);
+            const linked = results.filter((r) => r.status === 'linked').length;
+            const alreadyAssigned = results.filter((r) => r.status === 'already_assigned').length;
+            res.status(201).json({ results, linked, alreadyAssigned });
+        }
+        catch (err) {
+            console.error('Bulk assign subjects error:', err);
+            if (err.name === 'ZodError') {
+                return res.status(400).json({ error: err.errors });
+            }
+            res.status(500).json({ error: 'Failed to bulk assign subjects' });
         }
     },
     updateArmSubject: async (req, res) => {

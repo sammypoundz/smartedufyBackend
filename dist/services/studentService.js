@@ -105,15 +105,21 @@ async function createStudentUser(tenantId, name) {
  * Allocate the next globally-unique human student code (STD-000001).
  * Independent of name/email/phone/admission number. Uses a count-based
  * starting point then walks forward past any collisions.
+ *
+ * `after` lets the caller skip every code at/below a value known to be
+ * taken (e.g. by another school — the Prisma tenant middleware scopes the
+ * "is this code free?" lookup to the current school, but the unique index
+ * on studentCode is GLOBAL across schools, so a code owned by another
+ * school passes the scoped check yet fails the insert).
  */
-async function allocateStudentCode() {
+async function allocateStudentCode(after = 0) {
     const highest = await db_1.default.student.findFirst({
         where: { studentCode: { not: null } },
         orderBy: { studentCode: 'desc' },
         select: { studentCode: true },
     });
     const last = highest?.studentCode?.match(/^STD-(\d+)$/);
-    let next = last ? parseInt(last[1], 10) : 0;
+    let next = Math.max(after, last ? parseInt(last[1], 10) : 0);
     for (let i = 0; i < 1000; i++) {
         next += 1;
         const code = `STD-${String(next).padStart(6, '0')}`;
@@ -123,6 +129,21 @@ async function allocateStudentCode() {
     }
     // Extremely large datasets: fall back to randomness (still STD-prefixed).
     return `STD-${Date.now().toString().slice(-9).padStart(6, '0')}`;
+}
+/** Translate the Mongo duplicate-key error on Student.studentCode into a
+ *  retryable signal so the caller can allocate a fresh code and retry.
+ *  Matches BOTH the structured P2002 target and the raw Prisma message
+ *  ("Unique constraint failed on the constraint: `Student_studentCode_key`"),
+ *  because meta.target is not reliably populated on every connector. */
+function isStudentCodeDupError(err) {
+    if (!err)
+        return false;
+    if (err.code === 'P2002' && Array.isArray(err.meta?.target)) {
+        if (err.meta.target.some((t) => String(t).includes('studentCode')))
+            return true;
+    }
+    const msg = typeof err.message === 'string' ? err.message : '';
+    return msg.includes('studentCode') || msg.includes('Student_studentCode_key');
 }
 /** Translate the Mongo duplicate-key error on the school-scoped admission
  *  number index into a friendly, school-local message. */
@@ -235,32 +256,56 @@ exports.studentService = {
         // createStudentUser) so concurrent/bulk rows can never fail with a raw
         // `users_email_key` P2002.
         const user = await createStudentUser(tenantId, data.name);
-        const studentCode = await allocateStudentCode();
-        try {
-            return await db_1.default.student.create({
-                data: {
-                    name: data.name,
-                    gender: data.gender || '',
-                    admissionNumber: trimmedAdmission,
-                    studentCode,
-                    classId: data.classId,
-                    armId: data.armId,
-                    religion: data.religion || undefined,
-                    userId: user.id,
-                    schoolId: tenantId,
-                },
-                include: { parent: true },
-            });
-        }
-        catch (err) {
-            // Don't leave an orphaned login account behind when the student row
-            // could not be written (e.g. concurrent duplicate admission number).
-            await db_1.default.user.deleteMany({ where: { id: user.id, role: 'STUDENT' } }).catch(() => { });
-            if (isAdmissionDupError(err)) {
-                throw new Error(`Admission number "${trimmedAdmission}" is already used in this school. Use a different admission number.`);
+        // Retry on studentCode unique collisions: two concurrent creations (or a
+        // differently-backfilled code) can race past the "is this code free?"
+        // check in allocateStudentCode and both insert the same STD-XXXXXX code.
+        // Rather than failing the whole request with a raw P2002, allocate a new
+        // code and retry — up to 5 times before giving up.
+        let lastCodeError = null;
+        let skipBelow = 0; // highest colliding code number seen (codes are STD-NNNNNN)
+        for (let attempt = 0; attempt < 200; attempt++) {
+            const studentCode = await allocateStudentCode(skipBelow);
+            try {
+                const created = await db_1.default.student.create({
+                    data: {
+                        name: data.name,
+                        gender: data.gender || '',
+                        admissionNumber: trimmedAdmission,
+                        studentCode,
+                        classId: data.classId,
+                        armId: data.armId,
+                        religion: data.religion || undefined,
+                        userId: user.id,
+                        schoolId: tenantId,
+                    },
+                    include: { parent: true },
+                });
+                return created;
             }
-            throw err;
+            catch (err) {
+                if (isStudentCodeDupError(err)) {
+                    lastCodeError = err;
+                    // The code we just tried is taken (possibly by another school —
+                    // the school-scoped free-check can't see it). Record its number
+                    // so the next allocation starts strictly above it.
+                    const m = /^STD-(\d+)$/.exec(studentCode);
+                    const failed = m ? parseInt(m[1], 10) : null;
+                    if (failed !== null && failed > skipBelow)
+                        skipBelow = failed;
+                    continue;
+                }
+                // Don't leave an orphaned login account behind when the student row
+                // could not be written (e.g. concurrent duplicate admission number).
+                await db_1.default.user.deleteMany({ where: { id: user.id, role: 'STUDENT' } }).catch(() => { });
+                if (isAdmissionDupError(err)) {
+                    throw new Error(`Admission number "${trimmedAdmission}" is already used in this school. Use a different admission number.`);
+                }
+                throw err;
+            }
         }
+        // Exhausted retries — clean up the login account and surface the error.
+        await db_1.default.user.deleteMany({ where: { id: user.id, role: 'STUDENT' } }).catch(() => { });
+        throw lastCodeError ?? new Error('Could not allocate a unique student code');
     },
     async createParentWithUser(parentData) {
         const tenantId = (0, tenantContext_1.getCurrentTenantId)();
@@ -499,7 +544,27 @@ exports.studentService = {
     }), // middleware adds schoolId
     getStudentFees: async (studentId) => {
         try {
-            return [];
+            // StudentFee rows joined with their fee structure = the student's real
+            // fee account (assigned vs paid per class fee structure/term).
+            const rows = await db_1.default.studentFee.findMany({
+                where: { studentId },
+                include: {
+                    feeStructure: {
+                        select: { id: true, className: true, term: true, totalAmount: true, deadline: true },
+                    },
+                },
+                orderBy: { createdAt: 'desc' },
+            });
+            return rows.map((r) => ({
+                id: r.id,
+                feeStructureId: r.feeStructureId,
+                className: r.feeStructure?.className || '',
+                term: r.feeStructure?.term || '',
+                deadline: r.feeStructure?.deadline || null,
+                amount: r.amountAssigned,
+                amountPaid: r.amountPaid,
+                status: r.status,
+            }));
         }
         catch {
             return [];

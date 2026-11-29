@@ -87,13 +87,14 @@ exports.reportTemplateService = {
     /** List all templates for the current school (summary — no heavy HTML payloads). */
     async list(schoolId) {
         return prisma_1.default.reportCardTemplate.findMany({
-            where: { schoolId, isDefault: false },
+            where: { schoolId },
             orderBy: { createdAt: "desc" },
             select: {
                 id: true,
                 name: true,
                 description: true,
                 status: true,
+                isDefault: true,
                 academicLevel: true,
                 originalFileUrl: true,
                 originalFileType: true,
@@ -187,6 +188,24 @@ exports.reportTemplateService = {
     },
     async update(id, data) {
         return prisma_1.default.reportCardTemplate.update({ where: { id }, data });
+    },
+    async setDefault(id, schoolId) {
+        const template = await prisma_1.default.reportCardTemplate.findFirst({
+            where: { id, schoolId },
+            select: { id: true, status: true, htmlTemplate: true },
+        });
+        if (!template)
+            throw Object.assign(new Error("Template not found"), { status: 404 });
+        if (template.status !== "APPROVED" || !template.htmlTemplate)
+            throw Object.assign(new Error("Only an approved template can be set as the default"), { status: 400 });
+        await prisma_1.default.reportCardTemplate.updateMany({
+            where: { schoolId, isDefault: true },
+            data: { isDefault: false },
+        });
+        return prisma_1.default.reportCardTemplate.update({
+            where: { id, schoolId },
+            data: { isDefault: true },
+        });
     },
     /** Delete allowed only when no active assignments reference the template. */
     async delete(id) {
@@ -296,8 +315,11 @@ exports.reportTemplateService = {
         const relevant = assignments.filter((a) => a.classIds.includes(classId));
         const specific = relevant.find((a) => a.assignmentType === "SPECIFIC_TERM" && a.term === term);
         const chosen = specific || relevant.find((a) => a.assignmentType === "ALL_TERMS");
-        if (!chosen)
-            return null;
+        if (!chosen) {
+            return prisma_1.default.reportCardTemplate.findFirst({
+                where: { schoolId, isDefault: true, status: "APPROVED" },
+            });
+        }
         return prisma_1.default.reportCardTemplate.findFirst({
             where: { id: chosen.templateId, schoolId, status: "APPROVED" },
         });

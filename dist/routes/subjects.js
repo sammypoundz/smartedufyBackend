@@ -9,6 +9,8 @@ const router = (0, express_1.Router)();
 router.get('/arm/:armId', auth_1.authMiddleware, subjectController_1.subjectController.getByArmId);
 router.post('/arm/:armId', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.addToArm);
 router.patch('/arm-subjects/:id', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.updateArmSubject);
+router.post('/bulk', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.bulkCreate);
+router.post('/bulk-assign', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.bulkAssignToArms);
 router.delete('/arm/:armId/:subjectId', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.removeFromArm);
 // ✅ NEW: Delete a subject‑arm relation directly (used to remove a subject from a teacher)
 router.delete('/subject-arms/:id', auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)('subjects'), subjectController_1.subjectController.deleteSubjectArm);

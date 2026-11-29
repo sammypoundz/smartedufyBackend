@@ -17,26 +17,41 @@ import {
 } from "./reportTemplateService";
 
 const DEFAULT_CSS = `
-  .rc { width: 100%; font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; }
-  .rc-header { display: flex; align-items: center; gap: 16px; border-bottom: 3px solid #1d4ed8; padding-bottom: 12px; }
-  .rc-logo { width: 64px; height: 64px; border-radius: 12px; object-fit: contain; }
-  .rc-school-name { font-size: 20px; font-weight: 800; color: #1d4ed8; margin: 0; }
-  .rc-school-meta { font-size: 11px; color: #475569; margin: 2px 0 0 0; }
-  .rc-title { text-align: center; font-size: 14px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; margin: 14px 0; color: #0f172a; }
-  .rc-info { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-bottom: 12px; }
-  .rc-info div { font-size: 12px; }
-  .rc-info b { color: #475569; font-weight: 600; }
-  table.rc-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .rc-table th, .rc-table td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: center; }
-  .rc-table th { background: #dbeafe; color: #1e3a8a; font-weight: 700; }
-  .rc-table td:first-child, .rc-table th:first-child { text-align: left; }
-  .rc-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0; }
-  .rc-summary div { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; text-align: center; font-size: 12px; }
-  .rc-summary b { display: block; font-size: 15px; color: #1d4ed8; }
-  .rc-remarks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; font-size: 12px; }
-  .rc-remarks div { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; min-height: 56px; }
-  .rc-footer { display: flex; justify-content: space-between; margin-top: 22px; font-size: 11px; color: #475569; }
-  .rc-footer span { border-top: 1px solid #94a3b8; padding-top: 4px; width: 30%; text-align: center; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; }
+  .rc { width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 11px; }
+  .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
+  .rc-logo { height: 100%; display: grid; place-items: center; }
+  .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
+  .rc-logo-placeholder { width: 82px; height: 82px; border: 3px solid #03a9df; border-radius: 50%; display: grid; place-items: center; text-align: center; color: #03a9df; font-size: 9px; font-weight: 800; }
+  .rc-school { text-align: center; line-height: 1.15; }
+  .rc-school-name { margin: 0; color: #03a9df; font-size: 25px; text-transform: uppercase; }
+  .rc-school p { margin: 3px 0; font-size: 10px; }
+  .rc-title { margin: 7px 0 0; color: #ec407a; font-size: 17px; text-transform: uppercase; }
+  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 50%; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
+  .rc-photo img { width: 100%; height: 100%; object-fit: cover; }
+  .rc-photo-placeholder { font-size: 38px; line-height: 1; }
+  .rc-stats { display: grid; grid-template-columns: 1.35fr 1.35fr 1fr; border: 1px solid #d1d5db; min-height: 118px; }
+  .rc-stats > div { display: grid; align-content: center; gap: 6px; padding: 8px 12px; }
+  .rc-stats div div { display: flex; gap: 5px; }
+  .rc-attendance { height: 48px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; border: 1px solid #d1d5db; border-top: 0; padding: 0 12px; }
+  .rc-attendance span { justify-self: end; }
+  table.rc-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 8.5px; margin-top: 10px; }
+  .rc-table th, .rc-table td { border: 1px solid #d1d5db; text-align: center; height: 25px; padding: 3px 2px; }
+  .rc-table th { background: #f1f5f9; font-weight: 800; }
+  .rc-table th:first-child, .rc-table td:first-child { width: 19%; text-align: left; padding-left: 5px; }
+  .rc-table th:nth-last-child(1), .rc-table td:nth-last-child(1) { width: 9%; }
+  .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
+  .rc-assessments { height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-assessments table { width: 100%; border-collapse: collapse; font-size: 8.5px; }
+  .rc-assessments th { background: #03a9df; color: #fff; }
+  .rc-assessments th, .rc-assessments td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }
+  .rc-scale h3 { margin: 0 0 4px; background: #03a9df; color: #111827; text-align: center; font-size: 12px; height: 24px; line-height: 24px; }
+  .rc-scale p { margin: 4px 0; font-size: 9.5px; line-height: 1.25; }
+  .rc-remark, .rc-signature, .rc-resumption { border: 1px solid #d1d5db; border-bottom: 0; min-height: 47px; display: flex; align-items: center; gap: 7px; padding: 7px 12px; }
+  .rc-signature { min-height: 58px; }
+  .rc-signature img { max-width: 180px; max-height: 48px; object-fit: contain; }
+  .rc-resumption { min-height: 42px; border-top: 0; border-bottom: 1px solid #d1d5db; }
 `;
 
 function defaultHtml(school: {
@@ -49,50 +64,77 @@ function defaultHtml(school: {
   return `
   <div class="rc">
     <div class="rc-header">
-      ${school.logoUrl ? `<img class="rc-logo" src="${school.logoUrl}" alt="logo" />` : ""}
-      <div>
+      <div class="rc-logo">
+        ${school.logoUrl ? `<img src="{{school.logoUrl}}" alt="School logo" />` : `<div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>`}
+      </div>
+      <div class="rc-school">
         <h1 class="rc-school-name">{{school.name}}</h1>
-        <p class="rc-school-meta">{{school.address}} · {{school.phone}} · {{school.email}}</p>
+        <p><b>Motto:</b> PERFECTION AND EXCELLENCE</p>
+        <p>{{school.address}} {{school.phone}} {{school.email}}</p>
+        <h2 class="rc-title">{{term.name}} — END OF TERM REPORT</h2>
+      </div>
+      <div class="rc-photo">
+        <img src="{{student.photoUrl}}" alt="Student passport" />
       </div>
     </div>
-    <p class="rc-title">{{term.name}} Report Card — {{session.year}}</p>
 
-    <div class="rc-info">
-      <div><b>Student:</b> {{student.name}}</div>
-      <div><b>Admission No:</b> {{student.admissionNumber}}</div>
-      <div><b>Class:</b> {{student.className}} {{student.armName}}</div>
-      <div><b>Gender:</b> {{student.gender}}</div>
-      <div><b>Position:</b> {{results.position}} of {{results.studentCount}}</div>
-      <div><b>Attendance:</b> {{attendance.present}}/{{attendance.total}} ({{attendance.percentage}})</div>
+    <div class="rc-stats">
+      <div>
+        <div><b>Name:</b> <span>{{student.name}}</span></div>
+        <div><b>Admission No:</b> <span>{{student.admissionNumber}}</span></div>
+        <div><b>Class:</b> <span>{{student.className}} {{student.armName}}</span></div>
+        <div><b>No. in Class:</b> <span>{{results.studentCount}}</span></div>
+      </div>
+      <div>
+        <div><b>Term:</b> <span>{{term.name}}</span></div>
+        <div><b>Session:</b> <span>{{session.year}}</span></div>
+        <div><b>Highest Ave. in Class:</b> <span>{{results.highestAverage}}</span></div>
+        <div><b>Lowest Ave. in Class:</b> <span>{{results.lowestAverage}}</span></div>
+      </div>
+      <div>
+        <div><b>Final Grade:</b> <span>{{results.overallGrade}}</span></div>
+        <div><b>Final Average:</b> <span>{{results.average}}</span></div>
+        <div><b>Total Scores:</b> <span>{{results.totalScore}}</span></div>
+        <div><b>Class Average:</b> <span>{{results.classAverage}}</span></div>
+      </div>
+    </div>
+
+    <div class="rc-attendance">
+      <b>ATTENDANCE:</b>
+      <span>Day(s) Present: <b>{{attendance.present}}</b></span>
+      <span>Day(s) Absent: <b>{{attendance.absent}}</b></span>
     </div>
 
     <table class="rc-table">
-      <thead>
-        <tr><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th><th>Remark</th></tr>
-      </thead>
+      <thead><tr>
+        <th>Subjects</th><th>C.A 1<br>(10)</th><th>C.A 2<br>(10)</th><th>C.A 3<br>(10)</th><th>EXAM<br>(70)</th>
+        <th>Total</th><th>Grade</th><th>POS</th><th>Out Of</th><th>Low. In Class</th><th>High. In Class</th><th>Class Average</th><th>Remark</th>
+      </tr></thead>
       <tbody data-dynamic-rows="results.rows">
-        <tr><td>{{row.subject}}</td><td>{{row.ca}}</td><td>{{row.exam}}</td><td>{{row.total}}</td><td>{{row.grade}}</td><td>{{row.remark}}</td></tr>
+        <tr><td>{{row.subject}}</td><td>{{row.ca1}}</td><td>{{row.ca2}}</td><td>{{row.ca3}}</td><td>{{row.exam}}</td><td>{{row.total}}</td><td>{{row.grade}}</td><td>{{row.position}}</td><td>{{results.studentCount}}</td><td>{{row.lowestInClass}}</td><td>{{row.highestInClass}}</td><td>{{row.classAverage}}</td><td>{{row.remark}}</td></tr>
       </tbody>
     </table>
 
-    <div class="rc-summary">
-      <div>Subjects Offered<b>{{results.subjectCount}}</b></div>
-      <div>Total Score<b>{{results.totalScore}}</b></div>
-      <div>Average<b>{{results.average}}</b></div>
-      <div>Overall Grade<b>{{results.overallGrade}}</b></div>
+    <div class="rc-grade">
+      <span><b>GRADE DETAILS:</b> {{grade.details}}</span>
+      <span><b>No. of Subjects:</b> {{results.subjectCount}}</span>
     </div>
 
-    <div class="rc-remarks">
-      <div><b>Teacher's Remark:</b> {{remarks.teacher}}</div>
-      <div><b>Principal's Remark:</b> {{remarks.principal}}</div>
+    <div class="rc-assessments">
+      <table><thead><tr><th>Affective Traits</th><th>Rating</th></tr></thead><tbody>
+        <tr><td>Punctuality</td><td>Rating not set</td></tr><tr><td>Attendance</td><td>Rating not set</td></tr><tr><td>Reliability</td><td>Rating not set</td></tr><tr><td>Neatness</td><td>Rating not set</td></tr><tr><td>Politeness</td><td>Rating not set</td></tr><tr><td>Honesty</td><td>Rating not set</td></tr><tr><td>Relationship with Students</td><td>Rating not set</td></tr><tr><td>Self Control</td><td>Rating not set</td></tr><tr><td>Attentiveness</td><td>Rating not set</td></tr><tr><td>Perseverance</td><td>Rating not set</td></tr>
+      </tbody></table>
+      <table><thead><tr><th>Psychomotor</th><th>Rating</th></tr></thead><tbody>
+        <tr><td>Handwriting</td><td>Rating not set</td></tr><tr><td>Games</td><td>Rating not set</td></tr><tr><td>Sports</td><td>Rating not set</td></tr><tr><td>Drawing & Painting</td><td>Rating not set</td></tr><tr><td>Crafts</td><td>Rating not set</td></tr><tr><td>Musical Skills</td><td>Rating not set</td></tr>
+      </tbody></table>
+      <div class="rc-scale"><h3>SCALE</h3><p><b>A</b> - Excellence Degree of Observable Trait</p><p><b>B</b> - Good Level of Observable Trait</p><p><b>C</b> - Fair But Acceptable Level of Observable Trait</p><p><b>D</b> - Poor Level of Observable Trait</p><p><b>E</b> - No Observable Trait</p></div>
     </div>
 
-    <p class="rc-school-meta" style="margin-top:10px">Next term begins: {{term.nextTermBegins}} · Generated: {{generated.date}}</p>
-    <div class="rc-footer">
-      <span>Class Teacher</span>
-      <span>Principal</span>
-      <span>Parent</span>
-    </div>
+    <div class="rc-remark"><b>Form Teacher:</b> {{remarks.teacherName}}</div>
+    <div class="rc-remark"><b>Form Teacher's Remarks:</b> {{remarks.teacher}}</div>
+    <div class="rc-remark"><b>Principal:</b> {{remarks.principalName}}<br><b>Principal's Remarks:</b> {{remarks.principal}}</div>
+    <div class="rc-signature"><b>Principal's Signature:</b>{{signatures.principal}}</div>
+    <div class="rc-resumption"><b>Next Term Begins:</b> {{term.nextTermBegins}}</div>
   </div>
   `;
 }

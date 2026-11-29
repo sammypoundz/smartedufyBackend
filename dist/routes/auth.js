@@ -144,6 +144,21 @@ router.get('/schools', async (_req, res, next) => {
         next(err);
     }
 });
+// Public email availability check for live sign-up validation. Returns only
+// whether the email is already registered (no account details are exposed).
+router.get('/check-email', async (req, res, next) => {
+    try {
+        const email = String(req.query.email || '').toLowerCase().trim();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return res.status(400).json({ error: 'A valid email is required' });
+        }
+        const existing = await prisma_1.prisma.user.findUnique({ where: { email }, select: { id: true } });
+        res.json({ exists: !!existing });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 // School self-signup: creates a NEW school (tenant) together with its first
 // ADMIN account in one atomic operation. Public – no auth required.
 router.post('/register-school', async (req, res, next) => {
@@ -159,12 +174,114 @@ router.post('/register-school', async (req, res, next) => {
         const existingSchool = await prisma_1.prisma.school.findFirst({
             where: { name: { equals: data.schoolName, mode: 'insensitive' } },
         });
-        if (existingSchool) {
-            return res.status(409).json({ error: 'A school with this name already exists.' });
-        }
         const existingUser = await prisma_1.prisma.user.findUnique({ where: { email: data.email } });
         if (existingUser) {
             return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
+        }
+        // Registering an admin into an EXISTING school: the account is only
+        // auto-valid if the school has no active admin yet (they become the
+        // first admin). Otherwise the new admin is created INACTIVE and must be
+        // approved/activated by an existing admin before their login works.
+        if (existingSchool) {
+            const adminCount = await prisma_1.prisma.user.count({
+                where: { schoolId: existingSchool.id, role: 'ADMIN', isActive: true },
+            });
+            if (adminCount === 0) {
+                // No active admin — this signup becomes the school's first admin.
+                const hashedPassword = await bcryptjs_1.default.hash(data.password, 10);
+                const admin = await (0, tenantContext_1.runWithTenant)(existingSchool.id, async () => {
+                    const userIdCode = await idGeneratorService_1.idGeneratorService.claimNextId('ADMIN');
+                    return prisma_1.prisma.user.create({
+                        data: {
+                            name: data.adminName,
+                            email: data.email,
+                            phone: data.phone || null,
+                            password: hashedPassword,
+                            role: 'ADMIN',
+                            isActive: true,
+                            schoolId: existingSchool.id,
+                            userIdCode,
+                        },
+                    });
+                });
+                await (0, roles_2.ensureSystemRoles)(existingSchool.id);
+                (0, auditService_1.logActivity)({
+                    schoolId: existingSchool.id,
+                    userId: admin.id,
+                    userName: admin.name,
+                    userEmail: admin.email,
+                    userRole: 'ADMIN',
+                    action: 'ADMIN_SIGNUP',
+                    entity: 'User',
+                    entityId: admin.id,
+                    description: `Admin account ${admin.email} registered for existing school "${existingSchool.name}" (first admin)`,
+                    method: 'POST',
+                    path: '/api/auth/register-school',
+                    ipAddress: req.ip,
+                    userAgent: req.headers['user-agent'],
+                });
+                const token = jsonwebtoken_1.default.sign({ id: admin.id, role: 'ADMIN', roles: ['ADMIN'], schoolId: existingSchool.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+                return res.status(201).json({
+                    token,
+                    pendingApproval: false,
+                    school: { id: existingSchool.id, name: existingSchool.name },
+                    user: {
+                        id: admin.id,
+                        name: admin.name,
+                        email: admin.email,
+                        role: 'ADMIN',
+                        roles: ['ADMIN'],
+                        isActive: true,
+                        schoolId: existingSchool.id,
+                        userIdCode: admin.userIdCode,
+                    },
+                });
+            }
+            // School already has an active admin → the new admin account is
+            // created inactive and needs approval before login is valid.
+            const hashedPassword = await bcryptjs_1.default.hash(data.password, 10);
+            const admin = await (0, tenantContext_1.runWithTenant)(existingSchool.id, async () => {
+                const userIdCode = await idGeneratorService_1.idGeneratorService.claimNextId('ADMIN');
+                return prisma_1.prisma.user.create({
+                    data: {
+                        name: data.adminName,
+                        email: data.email,
+                        phone: data.phone || null,
+                        password: hashedPassword,
+                        role: 'ADMIN',
+                        isActive: false,
+                        schoolId: existingSchool.id,
+                        userIdCode,
+                    },
+                });
+            });
+            (0, auditService_1.logActivity)({
+                schoolId: existingSchool.id,
+                userId: admin.id,
+                userName: admin.name,
+                userEmail: admin.email,
+                userRole: 'ADMIN',
+                action: 'ADMIN_SIGNUP_PENDING',
+                entity: 'User',
+                entityId: admin.id,
+                description: `Admin account ${admin.email} registered for "${existingSchool.name}" — pending approval by an existing admin`,
+                method: 'POST',
+                path: '/api/auth/register-school',
+                ipAddress: req.ip,
+                userAgent: req.headers['user-agent'],
+            });
+            return res.status(201).json({
+                pendingApproval: true,
+                message: 'Registration received. Your account will be valid once an existing administrator approves it.',
+                user: {
+                    id: admin.id,
+                    name: admin.name,
+                    email: admin.email,
+                    role: 'ADMIN',
+                    isActive: false,
+                    schoolId: existingSchool.id,
+                },
+            });
         }
         const hashedPassword = await bcryptjs_1.default.hash(data.password, 10);
         // Derive a unique subdomain slug from the school name (the column is
@@ -299,7 +416,10 @@ router.post('/register', async (req, res, next) => {
                         // Self-registered teachers may log in to complete their profile
                         // setup, but their registration stays PENDING until an admin
                         // approves it (see teacherRegistrationService.approve).
-                        isActive: true,
+                        // Admins registering into a school with an active admin are
+                        // created inactive (pendingApproval path); the first admin of a
+                        // school activates instantly.
+                        isActive: data.role === 'ADMIN' ? false : true,
                         schoolId,
                         userIdCode,
                     },
@@ -346,9 +466,26 @@ router.post('/register', async (req, res, next) => {
                 return createdUser;
             });
         });
+        // A pending-approval admin must NOT receive a session — they are told
+        // their account awaits approval by an existing admin instead.
+        if (!user.isActive) {
+            return res.status(201).json({
+                pendingApproval: true,
+                message: 'Registration received. Your account will be valid once an existing administrator approves it.',
+                user: {
+                    id: user.id,
+                    name: user.name,
+                    email: user.email,
+                    role: user.role,
+                    isActive: user.isActive,
+                    schoolId,
+                },
+            });
+        }
         const token = jsonwebtoken_1.default.sign({ id: user.id, role: user.role, roles: user.roles || [user.role], schoolId }, process.env.JWT_SECRET, { expiresIn: '7d' });
         res.status(201).json({
             token,
+            pendingApproval: false,
             user: {
                 id: user.id,
                 name: user.name,
