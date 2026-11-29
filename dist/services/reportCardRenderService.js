@@ -18,6 +18,8 @@ exports.renderTemplateHtml = renderTemplateHtml;
 exports.renderPdf = renderPdf;
 exports.generateReportCardPdf = generateReportCardPdf;
 const prisma_1 = __importDefault(require("../config/prisma"));
+const os_1 = require("os");
+const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const cloudinaryStorage_1 = require("./cloudinaryStorage");
 const reportTemplateService_1 = require("./reportTemplateService");
@@ -325,31 +327,38 @@ async function renderPdf(boundHtml, pageConfig) {
     // tsc (module: "commonjs") and crash on ESM-only packages. Build the real
     // dynamic import via Function so it survives compilation.
     const dynamicImport = new Function("specifier", "return import(specifier);");
+    const cacheDir = process.env.PUPPETEER_CACHE_DIR ||
+        path_1.default.join((0, os_1.homedir)(), ".cache", "puppeteer");
+    process.env.PUPPETEER_CACHE_DIR = cacheDir;
     const puppeteer = await dynamicImport("puppeteer");
+    const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH ||
+        process.env.CHROME_EXECUTABLE_PATH;
+    const launchOptions = {
+        headless: true,
+        args: [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+        ],
+        ...(executablePath ? { executablePath } : {}),
+    };
     /*
      * Chrome discovery: on hosts where `npx puppeteer browsers install chrome`
      * hasn't run for the CURRENT user (e.g. Render runs as /opt/render but the
      * download landed in a different HOME during the build), puppeteer throws
      * "Could not find Chrome". Fix the underlying issue in two ways:
-     *  1. package.json postinstall now ALSO runs `puppeteer browsers install
-     *     chrome` so every fresh deploy has a browser in its own HOME cache.
+     *  1. package.json's build script installs Chrome into Puppeteer's cache so
+     *     the browser is present in the deployed runtime.
      *  2. As a backstop, if launch fails with that error we trigger the
      *     install programmatically once and retry — self-healing deploys.
      */
     let browser;
     try {
-        browser = await puppeteer.launch({
-            headless: true,
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-            ],
-        });
+        browser = await puppeteer.launch(launchOptions);
     }
     catch (err) {
         const msg = String(err?.message || err);
-        if (!/Could not find Chrome|no such file or directory|spawn .*chrome/i.test(msg))
+        if (!/Could not find Chrome/i.test(msg))
             throw err;
         // Install Chrome for THIS user's cache, then retry the launch once.
         try {
@@ -359,20 +368,14 @@ async function renderPdf(boundHtml, pageConfig) {
             await install({
                 browser: Browser.CHROME,
                 buildId,
-                cacheDir: process.env.PUPPETEER_CACHE_DIR || undefined,
+                cacheDir,
             });
         }
         catch (installErr) {
-            console.error("Puppeteer Chrome auto-install failed:", installErr);
+            const installMessage = String(installErr?.message || installErr);
+            throw new Error(`Chrome was not found and Puppeteer could not install it in ${cacheDir}: ${installMessage}. Install Chrome during deployment or set PUPPETEER_EXECUTABLE_PATH.`);
         }
-        browser = await puppeteer.launch({
-            headless: true,
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-            ],
-        });
+        browser = await puppeteer.launch(launchOptions);
     }
     try {
         const page = await browser.newPage();
@@ -380,15 +383,51 @@ async function renderPdf(boundHtml, pageConfig) {
             waitUntil: "networkidle0",
             timeout: 60000,
         });
+        await page.emulateMediaType("print");
+        await page.addStyleTag({
+            content: "@media print { html, body { margin: 0 !important; padding: 0 !important; } body { position: relative !important; } }",
+        });
         const margin = pageConfig.marginMm || {
             top: 8,
             right: 8,
             bottom: 8,
             left: 8,
         };
+        const landscape = pageConfig.orientation === "landscape";
+        const pageWidthMm = landscape ? 297 : 210;
+        const pageHeightMm = landscape ? 210 : 297;
+        await page.evaluate(({ availableWidth, availableHeight, }) => {
+            const report = document.querySelector("body > .rc") ||
+                (document.body.children.length === 1
+                    ? document.body.firstElementChild
+                    : null);
+            if (!report)
+                return;
+            const documentWidth = `${availableWidth}px`;
+            const documentHeight = `${availableHeight}px`;
+            document.documentElement.style.width = documentWidth;
+            document.documentElement.style.height = documentHeight;
+            document.documentElement.style.overflow = "hidden";
+            document.body.style.width = documentWidth;
+            document.body.style.height = documentHeight;
+            document.body.style.overflow = "hidden";
+            document.body.style.position = "relative";
+            report.style.position = "absolute";
+            report.style.top = "0";
+            report.style.left = "0";
+            report.style.margin = "0";
+            report.style.transformOrigin = "top left";
+            const width = Math.max(report.scrollWidth, report.offsetWidth);
+            const height = Math.max(report.scrollHeight, report.offsetHeight);
+            const scale = Math.min(1, availableWidth / width, availableHeight / height);
+            report.style.transform = `scale(${scale * 0.995})`;
+        }, {
+            availableWidth: ((pageWidthMm - margin.left - margin.right) * 96) / 25.4,
+            availableHeight: ((pageHeightMm - margin.top - margin.bottom) * 96) / 25.4,
+        });
         const pdf = await page.pdf({
             format: pageConfig.size || "A4",
-            landscape: pageConfig.orientation === "landscape",
+            landscape,
             printBackground: true,
             margin: {
                 top: `${margin.top}mm`,

@@ -1,15 +1,12 @@
 "use strict";
 // Default report card template service.
 //
-// Creates the school's DEFAULT report card template (isDefault: true) with a
-// polished, editable HTML/CSS design whose placeholders are bound at render
-// time to the school's real data (school name/logo/address, student, class,
-// term, subjects, grades, remarks) via the fixed placeholder schema used by
-// reportCardRenderService ({{school.name}}, {{student.name}}, row.* etc.).
+// Creates the school's DEFAULT report card template (isDefault: true) with an
+// editable HTML/CSS design whose placeholders bind to real school and student
+// data at render time via reportCardRenderService.
 //
 // The template is created APPROVED so it can be assigned to classes straight
-// away, and the school's logo (if any) is baked into the HTML as the header
-// image. It is fully editable afterwards from the Report Designer editor.
+// away. School branding is bound dynamically so logo changes appear on reports.
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -24,7 +21,9 @@ const DEFAULT_CSS = `
   .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
   .rc-logo { height: 100%; display: grid; place-items: center; }
   .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
-  .rc-logo-placeholder { width: 82px; height: 82px; border: 3px solid #03a9df; border-radius: 50%; display: grid; place-items: center; text-align: center; color: #03a9df; font-size: 9px; font-weight: 800; }
+  .rc-logo img[src=""] { display: none; }
+  .rc-logo-placeholder { display: none; width: 82px; height: 82px; border: 3px solid #03a9df; border-radius: 50%; place-items: center; text-align: center; color: #03a9df; font-size: 9px; font-weight: 800; }
+  .rc-logo img[src=""] + .rc-logo-placeholder { display: grid; }
   .rc-school { text-align: center; line-height: 1.15; }
   .rc-school-name { margin: 0; color: #03a9df; font-size: 25px; text-transform: uppercase; }
   .rc-school p { margin: 3px 0; font-size: 10px; }
@@ -54,12 +53,13 @@ const DEFAULT_CSS = `
   .rc-signature img { max-width: 180px; max-height: 48px; object-fit: contain; }
   .rc-resumption { min-height: 42px; border-top: 0; border-bottom: 1px solid #d1d5db; }
 `;
-function defaultHtml(school) {
+function defaultHtml() {
     return `
   <div class="rc">
     <div class="rc-header">
       <div class="rc-logo">
-        ${school.logoUrl ? `<img src="{{school.logoUrl}}" alt="School logo" />` : `<div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>`}
+        <img src="{{school.logoUrl}}" alt="{{school.name}} logo" />
+        <div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>
       </div>
       <div class="rc-school">
         <h1 class="rc-school-name">{{school.name}}</h1>
@@ -134,8 +134,8 @@ function defaultHtml(school) {
 }
 exports.defaultReportTemplateService = {
     /**
-     * Ensure the school has a DEFAULT report card template. Creates it (with
-     * the school's real data baked in) only when one doesn't exist yet;
+     * Ensure the school has a DEFAULT report card template, creating one only
+     * when one doesn't exist yet;
      * returns the existing one otherwise.
      */
     async ensureDefault(schoolId, userId) {
@@ -144,32 +144,21 @@ exports.defaultReportTemplateService = {
         });
         if (existing)
             return { created: false, template: existing };
-        // The School model stores name + logoUrl only. Contact info (phone/
-        // email) comes from the school's first active ADMIN user instead.
+        // School name is used for the template label; report data (including its
+        // logo) is bound dynamically when a student's card is rendered.
         const school = await prisma_1.default.school.findUnique({
             where: { id: schoolId },
-            select: { name: true, logoUrl: true },
+            select: { name: true },
         });
-        const admin = await prisma_1.default.user.findFirst({
-            where: { schoolId, role: "ADMIN", isActive: true },
-            orderBy: { createdAt: "asc" },
-            select: { phone: true, email: true },
-        });
-        const schoolData = {
-            name: school?.name || "My School",
-            logoUrl: school?.logoUrl || null,
-            address: "",
-            phone: admin?.phone || "",
-            email: admin?.email || "",
-        };
+        const schoolName = school?.name || "My School";
         const template = await prisma_1.default.reportCardTemplate.create({
             data: {
-                name: `${schoolData.name} Default Report Card`,
+                name: `${schoolName} Default Report Card`,
                 description: "Built-in SmartEdufy default template, pre-filled with your school's details. Fully editable.",
                 academicLevel: "OTHER",
                 status: "APPROVED",
                 isDefault: true,
-                htmlTemplate: (0, reportTemplateService_1.sanitizeTemplateHtml)(defaultHtml(schoolData)),
+                htmlTemplate: (0, reportTemplateService_1.sanitizeTemplateHtml)(defaultHtml()),
                 cssTemplate: (0, reportTemplateService_1.sanitizeTemplateCss)(DEFAULT_CSS),
                 fieldMappings: JSON.stringify({}),
                 tableConfigurations: JSON.stringify({}),
