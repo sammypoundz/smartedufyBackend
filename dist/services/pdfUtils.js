@@ -42,7 +42,7 @@ exports.inferPageOrientation = inferPageOrientation;
 // - pdfToPageImages: rasterise each PDF page to a compressed PNG (base64) so
 //   the vision model can analyse multi-page report cards.
 // - Direct images (JPG/PNG) pass through (optionally downscaled to keep the
-//   Gemini payload small).
+//   OpenRouter vision payload small).
 //
 const path_1 = __importDefault(require("path"));
 // pdfjs-dist v4 ships ONLY as an ES Module (.mjs). CommonJS `require()`
@@ -117,7 +117,7 @@ function getCanvasFactory() {
     return CanvasFactoryClass;
 }
 const MAX_PAGE_PIXELS = 1200000; // ~1100×1100 — keeps each page image small enough for the vision API
-const MAX_TOTAL_PAGES = 6; // Gemini flash context limit for high-quality multi-image analysis
+const MAX_TOTAL_PAGES = 6; // Keep vision context manageable for multi-image analysis
 async function resizeToDataUrl(canvas, scale) {
     // Downscale with sharp when the page is larger than MAX_PAGE_PIXELS.
     const buf = canvas.toBuffer("image/png");

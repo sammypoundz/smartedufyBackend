@@ -13,6 +13,7 @@ const aiUsageService_1 = require("../services/aiUsageService");
 const tokenWalletService_1 = require("../services/tokenWalletService");
 const tokenGate_1 = require("../services/tokenGate");
 const platformSettingsService_1 = require("../services/platformSettingsService");
+const openRouterService_1 = require("../services/openRouterService");
 const router = (0, express_1.Router)();
 const upload = (0, multer_1.default)({
     storage: multer_1.default.memoryStorage(),
@@ -47,7 +48,8 @@ router.post("/result-sheet", auth_1.authMiddleware, (0, roleGuard_1.privilegeGua
                 schoolId,
                 userId: req.user.id,
                 operation: "RESULT_SCAN",
-                model: "gemini-flash",
+                provider: "openrouter",
+                model: openRouterService_1.OPENROUTER_MODEL,
                 status: "FAILED",
                 errorMessage: err.message,
                 processingMs: Date.now() - started,
@@ -61,7 +63,8 @@ router.post("/result-sheet", auth_1.authMiddleware, (0, roleGuard_1.privilegeGua
             schoolId,
             userId: req.user.id,
             operation: "RESULT_SCAN",
-            model: "gemini-flash",
+            provider: "openrouter",
+            model: openRouterService_1.OPENROUTER_MODEL,
             status: "SUCCESS",
             processingMs: Date.now() - started,
             tokensCharged: CHARGE,

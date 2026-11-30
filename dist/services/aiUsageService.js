@@ -8,14 +8,14 @@ exports.logAiUsage = logAiUsage;
 const prisma_1 = require("../config/prisma");
 const platformSettingsService_1 = require("./platformSettingsService");
 /**
- * Gemini pricing schedule (per 1M tokens) used to estimate cost when the
- * provider does not report per-request billing. Editable in one place.
+ * Fallback rates (per 1M tokens) used when a provider omits request costs.
+ * OpenRouter usage includes the actual request cost when available.
  */
-const GEMINI_PRICING = {
+const FALLBACK_PRICING = {
     default: { input: 0.1, output: 0.4 }, // USD per 1M tokens (flash tier)
 };
 function estimateCostUsd(model, inputTokens, outputTokens) {
-    const p = GEMINI_PRICING[model] || GEMINI_PRICING.default;
+    const p = FALLBACK_PRICING[model] || FALLBACK_PRICING.default;
     return ((inputTokens / 1000000) * p.input + (outputTokens / 1000000) * p.output);
 }
 async function logAiUsage(input) {
@@ -28,7 +28,7 @@ async function logAiUsage(input) {
                 schoolId: input.schoolId ?? undefined,
                 userId: input.userId ?? undefined,
                 operation: input.operation,
-                provider: input.provider || "gemini",
+                provider: input.provider || "openrouter",
                 model: input.model,
                 status: input.status,
                 requests: input.requests ?? 1,

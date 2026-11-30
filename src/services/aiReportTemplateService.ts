@@ -1,7 +1,6 @@
-// AI Report Designer — Gemini vision service.
+// AI Report Designer — OpenRouter vision service.
 //
-// Two operations, both built on the existing Gemini REST integration pattern
-// (same API base / key / model fallback chain as aiService.ts):
+// Two operations use the shared OpenRouter chat completions integration:
 //
 //   analyseAndGenerate  — page image(s) in → design analysis + HTML/CSS
 //                         template with SmartEdufy data placeholders out.
@@ -14,13 +13,7 @@
 
 import { logAiUsage, estimateCostUsd } from "./aiUsageService";
 import type { ProcessedPage } from "./pdfUtils";
-
-const GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || "gemini-3.5-flash",
-  "gemini-3.5-flash",
-  "gemini-flash-latest",
-];
-const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+import { callOpenRouter, OPENROUTER_MODEL } from "./openRouterService";
 
 // ============================ Placeholder schema ============================
 // The ONLY placeholders AI may emit. Everything is bound from SmartEdufy's
@@ -127,100 +120,79 @@ The school requested corrections. Apply ONLY the requested corrections while
 keeping everything else identical. Return the FULL updated template in the same
 JSON contract (complete html and css, not a diff).`;
 
-async function callGemini(
+async function callOpenRouterForTemplate(
   prompt: string,
   pages: ProcessedPage[],
   opts: { html?: string; css?: string; temperature?: number; maxOutputTokens?: number; schoolId?: string; userId?: string; operation: string },
 ): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw Object.assign(new Error("AI service is not configured. Set GEMINI_API_KEY."), { status: 503 });
-  }
-
   const extraText = [
     opts.html ? `CURRENT HTML:\n\`\`\`\n${opts.html}\n\`\`\`` : "",
     opts.css ? `CURRENT CSS:\n\`\`\`\n${opts.css}\n\`\`\`` : "",
   ].filter(Boolean).join("\n\n");
 
-  const body = {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { text: extraText ? `${prompt}\n\n${extraText}` : prompt },
-          ...pages.slice(0, 6).map((p) => ({
-            inline_data: { mime_type: p.mimeType, data: p.base64 },
-          })),
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: opts.temperature ?? 0.2,
-      responseMimeType: "application/json",
-      maxOutputTokens: opts.maxOutputTokens ?? 16384,
-    },
-  };
-
   const started = Date.now();
   let lastErr: any = null;
 
-  for (const model of GEMINI_MODELS) {
-    // Transient Google-side errors (429 rate-limit, 500/503 overloaded)
-    // are retried with a short backoff before falling through to the
-    // next model.
-    const RETRYABLE = new Set([429, 500, 503]);
-    for (let attempt = 0; attempt < 3; attempt++) {
+  const RETRYABLE = new Set([429, 500, 503]);
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const resp = await fetch(
-        `${API_BASE}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      const result = await callOpenRouter(
+        [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: extraText ? `${prompt}\n\n${extraText}` : prompt,
+              },
+              ...pages.slice(0, 6).map((page) => ({
+                type: "image_url" as const,
+                image_url: {
+                  url: `data:${page.mimeType};base64,${page.base64}`,
+                },
+              })),
+            ],
+          },
+        ],
+        {
+          temperature: opts.temperature ?? 0.2,
+          maxTokens: opts.maxOutputTokens ?? 16384,
+        },
       );
-      if (!resp.ok) {
-        const detail = await resp.text().catch(() => "");
-        console.error(`Gemini API error (${model}):`, resp.status, detail.slice(0, 400));
-        lastErr = Object.assign(
-          new Error(
-            resp.status === 503
-              ? "AI model is temporarily overloaded. Please retry in a moment."
-              : `AI request failed (status ${resp.status}).`,
-          ),
-          { status: resp.status === 503 ? 503 : 502 },
-        );
-        if (RETRYABLE.has(resp.status) && attempt < 2) {
-          await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-          continue;
-        }
-        break; // move to the next model
-      }
-      const data: any = await resp.json();
-      const text: string =
-        data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
-      if (!text) {
+      if (!result.text) {
         lastErr = Object.assign(new Error("AI returned no readable content."), { status: 422 });
-        continue;
+        break;
       }
 
-      // usage / cost logging through the existing tracking system
-      const usage = data?.usageMetadata || {};
+      const inputTokens = result.usage.prompt_tokens || 0;
+      const outputTokens = result.usage.completion_tokens || 0;
+      const reportedCost = result.usage.cost;
       logAiUsage({
         schoolId: opts.schoolId,
         userId: opts.userId,
         operation: opts.operation,
-        provider: "gemini",
-        model,
+        provider: "openrouter",
+        model: result.model,
         status: "SUCCESS",
         requests: 1,
-        inputTokens: usage.promptTokenCount,
-        outputTokens: usage.candidatesTokenCount,
-        costUsd: estimateCostUsd(model, usage.promptTokenCount || 0, usage.candidatesTokenCount || 0),
+        inputTokens,
+        outputTokens,
+        costUsd:
+          typeof reportedCost === "number"
+            ? reportedCost
+            : estimateCostUsd(result.model, inputTokens, outputTokens),
+        costUsdEstimated: typeof reportedCost !== "number",
         processingMs: Date.now() - started,
       }).catch(() => {});
 
-      return text;
+      return result.text;
     } catch (err: any) {
       lastErr = err;
+      if (RETRYABLE.has(err.status) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
       break;
-    }
     }
   }
 
@@ -228,8 +200,8 @@ async function callGemini(
     schoolId: opts.schoolId,
     userId: opts.userId,
     operation: opts.operation,
-    provider: "gemini",
-    model: GEMINI_MODELS[0],
+    provider: "openrouter",
+    model: OPENROUTER_MODEL,
     status: "FAILED",
     errorMessage: lastErr?.message,
     processingMs: Date.now() - started,
@@ -315,14 +287,13 @@ export async function analyseAndGenerate(
   meta: { schoolId: string; userId: string },
 ): Promise<{ template: GeneratedTemplate; model: string }> {
   pagesCountFromPages = pages.length;
-  const raw = await callGemini(ANALYSIS_PROMPT, pages, {
+  const raw = await callOpenRouterForTemplate(ANALYSIS_PROMPT, pages, {
     schoolId: meta.schoolId,
     userId: meta.userId,
     operation: "REPORT_TEMPLATE_GENERATE",
     temperature: 0.2,
   });
-  const modelUsed = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-  return { template: parseEnvelope(raw), model: modelUsed };
+  return { template: parseEnvelope(raw), model: OPENROUTER_MODEL };
 }
 
 /** Step 4 correction pass: update the existing template, keep the design. */
@@ -334,7 +305,7 @@ export async function correctTemplate(
 ): Promise<{ template: GeneratedTemplate; model: string }> {
   pagesCountFromPages = pages.length;
   const prompt = `${CORRECTION_PROMPT}\n\nCORRECTIONS REQUESTED BY THE SCHOOL:\n"""${instructions.slice(0, 4000)}"""`;
-  const raw = await callGemini(prompt, pages, {
+  const raw = await callOpenRouterForTemplate(prompt, pages, {
     schoolId: meta.schoolId,
     userId: meta.userId,
     operation: "REPORT_TEMPLATE_CORRECT",
@@ -342,8 +313,7 @@ export async function correctTemplate(
     css: current.css,
     temperature: 0.15,
   });
-  const modelUsed = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-  return { template: parseEnvelope(raw), model: modelUsed };
+  return { template: parseEnvelope(raw), model: OPENROUTER_MODEL };
 }
 
 /** Regenerate from scratch (different attempt of the same analysis). */
@@ -352,12 +322,11 @@ export async function regenerateTemplate(
   meta: { schoolId: string; userId: string },
 ): Promise<{ template: GeneratedTemplate; model: string }> {
   pagesCountFromPages = pages.length;
-  const raw = await callGemini(`${ANALYSIS_PROMPT}\n\nNOTE: A previous attempt was rejected. Pay extra attention to faithful visual reproduction of every section, border, colour and column of the original.`, pages, {
+  const raw = await callOpenRouterForTemplate(`${ANALYSIS_PROMPT}\n\nNOTE: A previous attempt was rejected. Pay extra attention to faithful visual reproduction of every section, border, colour and column of the original.`, pages, {
     schoolId: meta.schoolId,
     userId: meta.userId,
     operation: "REPORT_TEMPLATE_REGENERATE",
     temperature: 0.35,
   });
-  const modelUsed = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-  return { template: parseEnvelope(raw), model: modelUsed };
+  return { template: parseEnvelope(raw), model: OPENROUTER_MODEL };
 }

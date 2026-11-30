@@ -2732,7 +2732,7 @@ router.get(
     res.json({
       database: dbStatus,
       api: "UP", // this handler executed = API is up
-      aiProvider: process.env.GEMINI_API_KEY ? "CONFIGURED" : "NOT_CONFIGURED",
+      aiProvider: process.env.OPENROUTER_API_KEY ? "UP" : "DEGRADED",
       platform: {
         totalSchools: schools,
         failedSyncsLast7d: failedSyncs,

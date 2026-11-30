@@ -158,7 +158,7 @@ export const reportTemplateService = {
         fieldMappings: JSON.stringify(tpl.fieldMappings || {}),
         tableConfigurations: JSON.stringify(tpl.tableConfigurations || {}),
         pageConfigurations: JSON.stringify(tpl.pageConfigurations || {}),
-        aiProvider: "gemini",
+        aiProvider: "openrouter",
         aiModel,
         generationMetadata: JSON.stringify(metadata),
         generationError: null,

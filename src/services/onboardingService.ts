@@ -1,7 +1,7 @@
 // MODULE 9 — AI-powered student onboarding for the Super Admin center.
 // Supports:
 //  - CSV / XLSX: parsed directly (no AI call) via the existing `xlsx` package.
-//  - Images (JPG/PNG/WEBP): sent to Gemini vision for extraction.
+//  - Images (JPG/PNG/WEBP): sent to OpenRouter vision for extraction.
 // Extraction is validated against the school's existing classes and students
 // (duplicate detection) before review. Registration reuses the school's own
 // student-creation logic via runWithTenant(schoolId).
@@ -11,12 +11,7 @@ import { logAiUsage, estimateCostUsd } from "./aiUsageService";
 import { runWithTenant } from "../utils/tenantContext";
 import { studentService } from "./studentService";
 import { logPlatformActivity } from "./platformAuditService";
-
-const GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || "gemini-3.5-flash",
-  "gemini-flash-latest",
-];
-const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+import { callOpenRouter } from "./openRouterService";
 
 export interface ExtractedStudent {
   name: string;
@@ -101,110 +96,77 @@ export function parseSpreadsheet(buffer: Buffer): ExtractedStudent[] {
   return out;
 }
 
-/** Extract students from an image via Gemini vision. */
+/** Extract students from an image via OpenRouter vision. */
 export async function extractFromImage(buffer: Buffer, mimeType: string) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey)
-    throw Object.assign(
-      new Error("AI service is not configured (GEMINI_API_KEY)."),
-      { status: 503 },
-    );
-
-  const body = {
-    contents: [
+  const result = await callOpenRouter(
+    [
       {
         role: "user",
-        parts: [
-          { text: ONBOARDING_PROMPT },
+        content: [
+          { type: "text", text: ONBOARDING_PROMPT },
           {
-            inline_data: {
-              mime_type: mimeType,
-              data: buffer.toString("base64"),
+            type: "image_url",
+            image_url: {
+              url: `data:${mimeType};base64,${buffer.toString("base64")}`,
             },
           },
         ],
       },
     ],
-    generationConfig: { temperature: 0, responseMimeType: "application/json" },
-  };
+    { temperature: 0 },
+  );
+  if (!result.text)
+    throw Object.assign(new Error("AI returned no readable content."), {
+      status: 422,
+    });
 
-  let lastErr: any = null;
-  for (const model of GEMINI_MODELS) {
-    const resp = await fetch(
-      `${API_BASE}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    );
-    if (!resp.ok) {
-      lastErr = Object.assign(
-        new Error(`AI extraction failed (status ${resp.status}).`),
-        { status: 502 },
-      );
-      continue;
-    }
-    const data: any = await resp.json();
-    const usage = data?.usageMetadata;
-    const text: string =
-      data?.candidates?.[0]?.content?.parts
-        ?.map((p: any) => p.text || "")
-        .join("") || "";
-    if (!text)
-      throw Object.assign(new Error("AI returned no readable content."), {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(result.text);
+  } catch {
+    const m = result.text.match(/\{[\s\S]*\}/);
+    if (!m)
+      throw Object.assign(new Error("AI response was not valid JSON."), {
         status: 422,
       });
-
-    let parsed: any;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      const m = text.match(/\{[\s\S]*\}/);
-      if (!m)
-        throw Object.assign(new Error("AI response was not valid JSON."), {
-          status: 422,
-        });
-      parsed = JSON.parse(m[0]);
-    }
-
-    const costUsd = estimateCostUsd(
-      model,
-      usage?.promptTokenCount || 0,
-      usage?.candidatesTokenCount || 0,
-    );
-    return {
-      students: (Array.isArray(parsed?.students) ? parsed.students : [])
-        .filter((s: any) => s && typeof s.name === "string" && s.name.trim())
-        .map(
-          (s: any): ExtractedStudent => ({
-            name: String(s.name).trim(),
-            gender:
-              s.gender === "MALE" || s.gender === "FEMALE" ? s.gender : null,
-            religion: s.religion ? String(s.religion).trim() : null,
-            className: s.className ? String(s.className).trim() : null,
-            admissionNumber: s.admissionNumber
-              ? String(s.admissionNumber).trim()
-              : null,
-            dateOfBirth: s.dateOfBirth ? String(s.dateOfBirth).trim() : null,
-            parentName: s.parentName ? String(s.parentName).trim() : null,
-            parentPhone: s.parentPhone ? String(s.parentPhone).trim() : null,
-            parentEmail: s.parentEmail ? String(s.parentEmail).trim() : null,
-            confidence: ["high", "medium", "low"].includes(s.confidence)
-              ? s.confidence
-              : "medium",
-          }),
-        ),
-      costUsd,
-      model,
-      inputTokens: usage?.promptTokenCount || 0,
-      outputTokens: usage?.candidatesTokenCount || 0,
-    };
+    parsed = JSON.parse(m[0]);
   }
-  throw (
-    lastErr ||
-    Object.assign(new Error("AI extraction failed."), { status: 502 })
-  );
+
+  const inputTokens = result.usage.prompt_tokens || 0;
+  const outputTokens = result.usage.completion_tokens || 0;
+  const reportedCost = result.usage.cost;
+  const costUsd =
+    typeof reportedCost === "number"
+      ? reportedCost
+      : estimateCostUsd(result.model, inputTokens, outputTokens);
+  return {
+    students: (Array.isArray(parsed?.students) ? parsed.students : [])
+      .filter((s: any) => s && typeof s.name === "string" && s.name.trim())
+      .map(
+        (s: any): ExtractedStudent => ({
+          name: String(s.name).trim(),
+          gender:
+            s.gender === "MALE" || s.gender === "FEMALE" ? s.gender : null,
+          religion: s.religion ? String(s.religion).trim() : null,
+          className: s.className ? String(s.className).trim() : null,
+          admissionNumber: s.admissionNumber
+            ? String(s.admissionNumber).trim()
+            : null,
+          dateOfBirth: s.dateOfBirth ? String(s.dateOfBirth).trim() : null,
+          parentName: s.parentName ? String(s.parentName).trim() : null,
+          parentPhone: s.parentPhone ? String(s.parentPhone).trim() : null,
+          parentEmail: s.parentEmail ? String(s.parentEmail).trim() : null,
+          confidence: ["high", "medium", "low"].includes(s.confidence)
+            ? s.confidence
+            : "medium",
+        }),
+      ),
+    costUsd,
+    costUsdEstimated: typeof reportedCost !== "number",
+    model: result.model,
+    inputTokens,
+    outputTokens,
+  };
 }
 
 /** Validate extracted students against the school's existing data. */

@@ -1,15 +1,6 @@
 // AI vision service — extracts structured data from result-sheet photos.
-// Uses the Google Gemini REST API (no SDK needed) with a vision model that
-// handles both printed tables and handwritten entries.
-//
-// Required env: GEMINI_API_KEY (https://aistudio.google.com/apikey)
-
-const GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || "gemini-3.5-flash", // verified working; 3.8+ is often overloaded
-  "gemini-3.5-flash",
-  "gemini-flash-latest", // stable alias, fallback on 404/503
-];
-const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+// Uses OpenRouter with a vision model that handles printed and handwritten entries.
+import { callOpenRouter } from "./openRouterService";
 
 export interface ExtractedStudentMark {
   name: string;
@@ -43,66 +34,23 @@ export async function extractResultSheet(
   buffer: Buffer,
   mimeType: string,
 ): Promise<ExtractedStudentMark[]> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw Object.assign(
-      new Error(
-        "AI service is not configured. Set GEMINI_API_KEY in the backend environment.",
-      ),
-      { status: 503 },
-    );
-  }
-
-  const body = {
-    contents: [
+  const { text } = await callOpenRouter(
+    [
       {
         role: "user",
-        parts: [
-          { text: PROMPT },
+        content: [
+          { type: "text", text: PROMPT },
           {
-            inline_data: {
-              mime_type: mimeType,
-              data: buffer.toString("base64"),
+            type: "image_url",
+            image_url: {
+              url: `data:${mimeType};base64,${buffer.toString("base64")}`,
             },
           },
         ],
       },
     ],
-    generationConfig: {
-      temperature: 0,
-      responseMimeType: "application/json",
-    },
-  };
-
-  let lastErr: any = null;
-  for (const model of GEMINI_MODELS) {
-  const resp = await fetch(
-    `${API_BASE}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    { temperature: 0 },
   );
-
-  if (!resp.ok) {
-    const detail = await resp.text().catch(() => "");
-    console.error(`Gemini API error (${model}):`, resp.status, detail.slice(0, 500));
-    lastErr = Object.assign(
-      new Error(
-        `AI extraction failed (status ${resp.status}). Please try again.`,
-      ),
-      { status: 502 },
-    );
-    // Retry with the next model on temporary/permanent model errors
-    continue;
-  }
-
-  const data: any = await resp.json();
-  const text: string =
-    data?.candidates?.[0]?.content?.parts
-      ?.map((p: any) => p.text || "")
-      .join("") || "";
 
   if (!text) {
     throw Object.assign(
@@ -143,9 +91,6 @@ export async function extractResultSheet(
         ? s.confidence
         : "medium",
     }));
-  }
-  // All models failed
-  throw lastErr || Object.assign(new Error("AI extraction failed. Please try again."), { status: 502 });
 }
 
 function clampNullable(v: any): number | null {

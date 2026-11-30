@@ -21,6 +21,7 @@ import { logPlatformActivity } from "../services/platformAuditService";
 import { gateTokens } from "../services/tokenGate";
 import { tokenWalletService } from "../services/tokenWalletService";
 import { getTokenPrice } from "../services/platformSettingsService";
+import { OPENROUTER_MODEL } from "../services/openRouterService";
 
 const router = Router();
 
@@ -114,12 +115,13 @@ router.post(
             schoolId, // billed to the school's wallet, not the platform
             userId: null,
             operation: "ONBOARDING_EXTRACT",
+            provider: "openrouter",
             model: result.model,
             status: "SUCCESS",
             inputTokens: result.inputTokens,
             outputTokens: result.outputTokens,
             costUsd: result.costUsd,
-            costUsdEstimated: true,
+            costUsdEstimated: result.costUsdEstimated,
             tokensCharged: Math.max(1, extracted.length),
             revenueNgn: Math.max(1, extracted.length) * tokenPrice,
             processingMs: Date.now() - started,
@@ -143,7 +145,8 @@ router.post(
           await logAiUsage({
             schoolId,
             operation: "ONBOARDING_EXTRACT",
-            model: "gemini-flash",
+            provider: "openrouter",
+            model: OPENROUTER_MODEL,
             status: "FAILED",
             errorMessage: err.message,
             processingMs: Date.now() - started,
@@ -161,7 +164,8 @@ router.post(
     } catch (err: any) {
       await logAiUsage({
         operation: "ONBOARDING_EXTRACT",
-        model: "gemini-flash",
+        provider: "openrouter",
+        model: OPENROUTER_MODEL,
         status: "FAILED",
         errorMessage: err.message,
         processingMs: Date.now() - started,

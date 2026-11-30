@@ -8,6 +8,7 @@ import { logAiUsage } from "../services/aiUsageService";
 import { InsufficientBalanceError } from "../services/tokenWalletService";
 import { gateTokens } from "../services/tokenGate";
 import { getTokenPrice } from "../services/platformSettingsService";
+import { OPENROUTER_MODEL } from "../services/openRouterService";
 
 const router = Router();
 
@@ -52,7 +53,8 @@ router.post(
           schoolId,
           userId: req.user!.id,
           operation: "RESULT_SCAN",
-          model: "gemini-flash",
+          provider: "openrouter",
+          model: OPENROUTER_MODEL,
           status: "FAILED",
           errorMessage: err.message,
           processingMs: Date.now() - started,
@@ -67,7 +69,8 @@ router.post(
         schoolId,
         userId: req.user!.id,
         operation: "RESULT_SCAN",
-        model: "gemini-flash",
+        provider: "openrouter",
+        model: OPENROUTER_MODEL,
         status: "SUCCESS",
         processingMs: Date.now() - started,
         tokensCharged: CHARGE,

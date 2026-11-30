@@ -15,6 +15,7 @@ const platformAuditService_1 = require("../services/platformAuditService");
 const tokenGate_1 = require("../services/tokenGate");
 const tokenWalletService_1 = require("../services/tokenWalletService");
 const platformSettingsService_1 = require("../services/platformSettingsService");
+const openRouterService_1 = require("../services/openRouterService");
 const router = (0, express_1.Router)();
 const upload = (0, multer_1.default)({
     storage: multer_1.default.memoryStorage(),
@@ -92,12 +93,13 @@ router.post("/", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatform
                     schoolId, // billed to the school's wallet, not the platform
                     userId: null,
                     operation: "ONBOARDING_EXTRACT",
+                    provider: "openrouter",
                     model: result.model,
                     status: "SUCCESS",
                     inputTokens: result.inputTokens,
                     outputTokens: result.outputTokens,
                     costUsd: result.costUsd,
-                    costUsdEstimated: true,
+                    costUsdEstimated: result.costUsdEstimated,
                     tokensCharged: Math.max(1, extracted.length),
                     revenueNgn: Math.max(1, extracted.length) * tokenPrice,
                     processingMs: Date.now() - started,
@@ -118,7 +120,8 @@ router.post("/", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatform
                 await (0, aiUsageService_1.logAiUsage)({
                     schoolId,
                     operation: "ONBOARDING_EXTRACT",
-                    model: "gemini-flash",
+                    provider: "openrouter",
+                    model: openRouterService_1.OPENROUTER_MODEL,
                     status: "FAILED",
                     errorMessage: err.message,
                     processingMs: Date.now() - started,
@@ -137,7 +140,8 @@ router.post("/", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatform
     catch (err) {
         await (0, aiUsageService_1.logAiUsage)({
             operation: "ONBOARDING_EXTRACT",
-            model: "gemini-flash",
+            provider: "openrouter",
+            model: openRouterService_1.OPENROUTER_MODEL,
             status: "FAILED",
             errorMessage: err.message,
             processingMs: Date.now() - started,
