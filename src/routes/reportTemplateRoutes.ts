@@ -15,6 +15,7 @@ import {
   reportTemplateService,
   sanitizeTemplateCss,
   sanitizeTemplateHtml,
+  type ReportCardDefaults,
 } from "../services/reportTemplateService";
 import {
   analyseAndGenerate,
@@ -25,6 +26,7 @@ import { documentToPageImages } from "../services/pdfUtils";
 import { PDFDocument } from "pdf-lib";
 import {
   buildTemplateData,
+  parseReportCardDefaults,
   renderTemplateHtml,
   generateReportCardPdf,
 } from "../services/reportCardRenderService";
@@ -36,6 +38,19 @@ import { logAiUsage } from "../services/aiUsageService";
 void logAiUsage;
 
 const router = Router();
+
+function isReportCardDefaults(value: unknown): value is ReportCardDefaults {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const defaults = value as Record<string, unknown>;
+  return [
+    "formTeacherName",
+    "teacherRemark",
+    "principalName",
+    "principalRemark",
+    "principalSignature",
+    "nextTermBegins",
+  ].every((field) => typeof defaults[field] === "string");
+}
 
 // ============================ Upload storage ============================
 // Files are held in memory only and pushed to Cloudinary (durable object
@@ -529,7 +544,9 @@ router.get(
         return res
           .status(404)
           .json({ error: "No generated template to preview" });
-      const sample = sampleData();
+      const sample = sampleData(
+        parseReportCardDefaults(tpl.reportCardDefaults),
+      );
       const html = renderTemplateHtml(tpl as any, sample);
       res.json({ html, css: sanitizeTemplateCss(tpl.cssTemplate || "") });
     } catch (err: any) {
@@ -539,7 +556,7 @@ router.get(
 );
 
 /** Lightweight sample data (no DB writes, no student PII). */
-function sampleData(): any {
+function sampleData(defaults: ReportCardDefaults): any {
   const esc = (s: string) => s;
   return {
     school: {
@@ -558,7 +575,7 @@ function sampleData(): any {
       armName: "A",
     },
     session: { year: "2025/2026" },
-    term: { name: "First Term", nextTermBegins: "6th January 2026" },
+    term: { name: "First Term", nextTermBegins: defaults.nextTermBegins },
     attendance: { present: 118, absent: 6, total: 124, percentage: "95%" },
     results: {
       rows: [
@@ -640,12 +657,12 @@ function sampleData(): any {
       classAverage: "81.3",
     },
     remarks: {
-      teacherName: "Precious Agwu",
-      teacher: "A hardworking and diligent student. Keep it up.",
-      principalName: "Godswill Uche Chira",
-      principal: "An excellent result. Promoted to the next class.",
+      teacherName: defaults.formTeacherName,
+      teacher: defaults.teacherRemark,
+      principalName: defaults.principalName,
+      principal: defaults.principalRemark,
     },
-    signatures: { teacher: "", principal: "", stamp: "" },
+    signatures: { teacher: "", principal: defaults.principalSignature, stamp: "" },
     grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
     generated: { date: new Date().toLocaleDateString("en-GB") },
   };
@@ -687,9 +704,25 @@ router.put(
       const tenantId = requireTenant(req);
       const htmlTemplate = req.body.htmlTemplate === undefined ? undefined : String(req.body.htmlTemplate);
       const cssTemplate = req.body.cssTemplate === undefined ? undefined : String(req.body.cssTemplate);
-      if (htmlTemplate === undefined && cssTemplate === undefined)
+      const rawDefaults: unknown = req.body.reportCardDefaults;
+      let reportCardDefaults: ReportCardDefaults | undefined;
+      if (rawDefaults !== undefined) {
+        if (!isReportCardDefaults(rawDefaults)) {
+          return res.status(400).json({ error: "Invalid report-card defaults" });
+        }
+        reportCardDefaults = rawDefaults;
+      }
+      if (
+        htmlTemplate === undefined &&
+        cssTemplate === undefined &&
+        reportCardDefaults === undefined
+      )
         return res.status(400).json({ error: "Nothing to save" });
-      const saved = await defaultReportTemplateService.saveEdits(getString(req.params.id), tenantId, { htmlTemplate, cssTemplate });
+      const saved = await defaultReportTemplateService.saveEdits(
+        getString(req.params.id),
+        tenantId,
+        { htmlTemplate, cssTemplate, reportCardDefaults },
+      );
       res.json(saved);
     } catch (err: any) {
       handleError(res, err, "Editor save failed");
@@ -746,6 +779,43 @@ router.get(
       res.json(await reportTemplateService.listAssignments(tenantId));
     } catch (err: any) {
       handleError(res, err, "Failed to load assignments");
+    }
+  },
+);
+
+router.put(
+  "/report-template-assignments/:id",
+  authMiddleware,
+  privilegeGuard("reports"),
+  async (req: Request, res: Response) => {
+    try {
+      const user = requireAuth(req);
+      const { classIds, academicSessionId, term, assignmentType } =
+        req.body || {};
+      if (!Array.isArray(classIds) || classIds.length === 0)
+        return res.status(400).json({ error: "Select at least one class" });
+      if (!academicSessionId)
+        return res.status(400).json({ error: "Academic session is required" });
+      const type =
+        assignmentType === "SPECIFIC_TERM" ? "SPECIFIC_TERM" : "ALL_TERMS";
+      if (type === "SPECIFIC_TERM" && !term)
+        return res
+          .status(400)
+          .json({ error: "Term is required for specific-term assignments" });
+
+      const assignment = await reportTemplateService.updateAssignment(
+        getString(req.params.id),
+        {
+          classIds: classIds.map(String),
+          academicSessionId: String(academicSessionId),
+          term: term ? String(term) : undefined,
+          assignmentType: type,
+          assignedBy: user.id,
+        },
+      );
+      res.json(assignment);
+    } catch (err: any) {
+      handleError(res, err, "Assignment update failed");
     }
   },
 );
@@ -824,7 +894,7 @@ router.get(
         studentId,
         academicSessionId,
         term,
-      });
+      }, parseReportCardDefaults(template.reportCardDefaults));
       const html = renderTemplateHtml(template as any, data);
       res.json({
         html,

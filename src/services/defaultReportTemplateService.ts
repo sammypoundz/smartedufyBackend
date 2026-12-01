@@ -11,7 +11,17 @@ import prisma from "../config/prisma";
 import {
   sanitizeTemplateHtml,
   sanitizeTemplateCss,
+  type ReportCardDefaults,
 } from "./reportTemplateService";
+
+export const DEFAULT_REPORT_CARD_DEFAULTS: ReportCardDefaults = {
+  formTeacherName: "",
+  teacherRemark: "",
+  principalName: "",
+  principalRemark: "",
+  principalSignature: "",
+  nextTermBegins: "",
+};
 
 const DEFAULT_CSS = `
   * { box-sizing: border-box; }
@@ -165,6 +175,7 @@ export const defaultReportTemplateService = {
         cssTemplate: sanitizeTemplateCss(DEFAULT_CSS),
         fieldMappings: JSON.stringify({}),
         tableConfigurations: JSON.stringify({}),
+        reportCardDefaults: JSON.stringify(DEFAULT_REPORT_CARD_DEFAULTS),
         pageConfigurations: JSON.stringify({
           size: "A4",
           orientation: "portrait",
@@ -184,7 +195,11 @@ export const defaultReportTemplateService = {
   async saveEdits(
     id: string,
     schoolId: string,
-    input: { htmlTemplate?: string; cssTemplate?: string },
+    input: {
+      htmlTemplate?: string;
+      cssTemplate?: string;
+      reportCardDefaults?: ReportCardDefaults;
+    },
   ) {
     const tpl = await prisma.reportCardTemplate.findFirst({
       where: { id, schoolId },
@@ -197,6 +212,7 @@ export const defaultReportTemplateService = {
       version: tpl.version,
       html: tpl.htmlTemplate,
       css: tpl.cssTemplate,
+      reportCardDefaults: tpl.reportCardDefaults,
       savedAt: new Date().toISOString(),
       note: "pre-editor",
     });
@@ -210,6 +226,10 @@ export const defaultReportTemplateService = {
         cssTemplate: input.cssTemplate
           ? sanitizeTemplateCss(input.cssTemplate)
           : undefined,
+        reportCardDefaults:
+          input.reportCardDefaults === undefined
+            ? undefined
+            : JSON.stringify(input.reportCardDefaults),
         version: { increment: 1 },
         previousVersions: JSON.stringify(history.slice(-9)),
         generationMetadata: JSON.stringify({

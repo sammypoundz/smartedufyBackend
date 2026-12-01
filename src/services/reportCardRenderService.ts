@@ -16,9 +16,11 @@ import path from "path";
 import fs from "fs";
 import { uploadBuffer } from "./cloudinaryStorage";
 import {
+  type ReportCardDefaults,
   sanitizeTemplateHtml,
   sanitizeTemplateCss,
 } from "./reportTemplateService";
+import { DEFAULT_REPORT_CARD_DEFAULTS } from "./defaultReportTemplateService";
 
 const REPORT_CARD_DIR = "uploads/report-cards";
 if (!fs.existsSync(REPORT_CARD_DIR))
@@ -87,6 +89,24 @@ export interface ReportTemplateData {
   generated: { date: string };
 }
 
+export function parseReportCardDefaults(
+  value: string | null | undefined,
+): ReportCardDefaults {
+  if (!value) return { ...DEFAULT_REPORT_CARD_DEFAULTS };
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("Invalid report-card defaults");
+  const defaults = parsed as Partial<ReportCardDefaults>;
+  return {
+    formTeacherName: typeof defaults.formTeacherName === "string" ? defaults.formTeacherName : "",
+    teacherRemark: typeof defaults.teacherRemark === "string" ? defaults.teacherRemark : "",
+    principalName: typeof defaults.principalName === "string" ? defaults.principalName : "",
+    principalRemark: typeof defaults.principalRemark === "string" ? defaults.principalRemark : "",
+    principalSignature: typeof defaults.principalSignature === "string" ? defaults.principalSignature : "",
+    nextTermBegins: typeof defaults.nextTermBegins === "string" ? defaults.nextTermBegins : "",
+  };
+}
+
 const esc = (v: unknown) =>
   String(v ?? "")
     .replace(/&/g, "&amp;")
@@ -99,12 +119,17 @@ export async function buildTemplateData(opts: {
   studentId: string;
   academicSessionId: string;
   term: string;
-}): Promise<ReportTemplateData> {
+}, defaults: ReportCardDefaults = DEFAULT_REPORT_CARD_DEFAULTS): Promise<ReportTemplateData> {
   const student = await prisma.student.findUnique({
     where: { id: opts.studentId },
     include: {
       class: { select: { name: true, gradingScaleGroupId: true } },
-      arm: { select: { letter: true } },
+      arm: {
+        select: {
+          letter: true,
+          teacher: { select: { name: true } },
+        },
+      },
     },
   });
   if (!student)
@@ -273,7 +298,10 @@ export async function buildTemplateData(opts: {
       armName: esc((student as any).arm?.letter || ""),
     },
     session: { year: esc(session?.name || "") },
-    term: { name: esc(termInfo?.name || opts.term), nextTermBegins: "" },
+    term: {
+      name: esc(termInfo?.name || opts.term),
+      nextTermBegins: esc(defaults.nextTermBegins),
+    },
     attendance: {
       present,
       absent,
@@ -298,8 +326,17 @@ export async function buildTemplateData(opts: {
       // {{results.subjectList}} for templates that list them under the table.
       subjectList: rows.map((r) => r.subject).join(", "),
     },
-    remarks: { teacherName: "", teacher: "", principalName: "", principal: "" },
-    signatures: { teacher: "", principal: "", stamp: "" },
+    remarks: {
+      teacherName: esc(student.arm?.teacher?.name || defaults.formTeacherName),
+      teacher: esc(defaults.teacherRemark),
+      principalName: esc(defaults.principalName),
+      principal: esc(defaults.principalRemark),
+    },
+    signatures: {
+      teacher: "",
+      principal: esc(defaults.principalSignature),
+      stamp: "",
+    },
     grade: { details: gradeDetails },
     generated: { date: new Date().toLocaleDateString("en-GB") },
   };
@@ -571,6 +608,7 @@ export async function generateReportCardPdf(opts: {
     htmlTemplate: string;
     cssTemplate: string;
     pageConfigurations: string | null;
+    reportCardDefaults?: string | null;
   };
   studentId: string;
   academicSessionId: string;
@@ -581,7 +619,7 @@ export async function generateReportCardPdf(opts: {
     studentId: opts.studentId,
     academicSessionId: opts.academicSessionId,
     term: opts.term,
-  });
+  }, parseReportCardDefaults(opts.template.reportCardDefaults));
   const boundHtml = renderTemplateHtml(opts.template, data);
   let pageConfig: any = {};
   try {

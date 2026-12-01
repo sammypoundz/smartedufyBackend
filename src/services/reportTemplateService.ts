@@ -20,6 +20,15 @@ export const TEMPLATE_STATUSES = [
   "FAILED",
 ] as const;
 
+export interface ReportCardDefaults {
+  formTeacherName: string;
+  teacherRemark: string;
+  principalName: string;
+  principalRemark: string;
+  principalSignature: string;
+  nextTermBegins: string;
+}
+
 // ----------------------------- Sanitisation -----------------------------
 
 /** Strip scripts/iframes/handlers from AI-generated HTML. Allowlisted tags only. */
@@ -352,6 +361,99 @@ export const reportTemplateService = {
     return prisma.reportCardAssignment.findMany({
       where: { schoolId },
       orderBy: { createdAt: "desc" },
+    });
+  },
+
+  async updateAssignment(
+    id: string,
+    input: {
+      classIds: string[];
+      academicSessionId: string;
+      term?: string;
+      assignmentType: "ALL_TERMS" | "SPECIFIC_TERM";
+      assignedBy: string;
+    },
+  ) {
+    const tenantId = getCurrentTenantId();
+    if (!tenantId) throw new Error("Tenant context missing");
+
+    const assignment = await prisma.reportCardAssignment.findFirst({
+      where: { id, schoolId: tenantId },
+    });
+    if (!assignment)
+      throw Object.assign(new Error("Assignment not found"), { status: 404 });
+
+    const template = await prisma.reportCardTemplate.findFirst({
+      where: { id: assignment.templateId, schoolId: tenantId },
+      select: { status: true },
+    });
+    if (template?.status !== "APPROVED")
+      throw Object.assign(
+        new Error("Only an approved template can be assigned"),
+        { status: 400 },
+      );
+
+    const session = await prisma.academicYear.findFirst({
+      where: { id: input.academicSessionId, schoolId: tenantId },
+      select: { id: true, terms: { select: { name: true } } },
+    });
+    if (!session)
+      throw Object.assign(new Error("Academic session not found"), {
+        status: 404,
+      });
+    if (
+      input.assignmentType === "SPECIFIC_TERM" &&
+      !session.terms.some((sessionTerm) => sessionTerm.name === input.term)
+    )
+      throw Object.assign(
+        new Error("The selected term does not belong to this academic session"),
+        { status: 400 },
+      );
+
+    const classIds = [...new Set(input.classIds)];
+    const matchingClasses = await prisma.class.findMany({
+      where: { id: { in: classIds }, schoolId: tenantId },
+      select: { id: true },
+    });
+    if (matchingClasses.length !== classIds.length)
+      throw Object.assign(
+        new Error("One or more selected classes could not be found"),
+        { status: 400 },
+      );
+
+    const conflicts = await prisma.reportCardAssignment.findMany({
+      where: {
+        schoolId: tenantId,
+        academicSessionId: input.academicSessionId,
+        isActive: true,
+        id: { not: assignment.id },
+      },
+    });
+    for (const conflict of conflicts) {
+      const remainingClassIds = conflict.classIds.filter(
+        (classId) => !classIds.includes(classId),
+      );
+      if (remainingClassIds.length !== conflict.classIds.length) {
+        await prisma.reportCardAssignment.update({
+          where: { id: conflict.id },
+          data: remainingClassIds.length
+            ? { classIds: remainingClassIds }
+            : { isActive: false },
+        });
+      }
+    }
+
+    return prisma.reportCardAssignment.update({
+      where: { id: assignment.id },
+      data: {
+        classIds,
+        academicSessionId: input.academicSessionId,
+        term:
+          input.assignmentType === "SPECIFIC_TERM" ? input.term ?? null : null,
+        assignmentType: input.assignmentType,
+        isActive: true,
+        assignedBy: input.assignedBy,
+      },
     });
   },
 

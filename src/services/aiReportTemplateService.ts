@@ -33,7 +33,8 @@ export const SUPPORTED_PLACEHOLDERS = [
   "results.rows", "results.subjectCount", "results.subjectList", "results.totalScore", "results.average",
   "results.overallGrade", "results.position", "results.studentCount",
   // remarks
-  "remarks.teacher", "remarks.principal",
+  "remarks.teacherName", "remarks.teacher",
+  "remarks.principalName", "remarks.principal",
   // signatures
   "signatures.teacher", "signatures.principal", "signatures.stamp",
   // meta
@@ -87,7 +88,7 @@ PLACEHOLDERS (use these EXACT tokens, double-brace style):
 {{session.year}} {{term.name}} {{term.nextTermBegins}}
 {{attendance.present}} {{attendance.absent}} {{attendance.total}} {{attendance.percentage}}
 {{results.rows}} {{results.subjectCount}} {{results.subjectList}} {{results.totalScore}} {{results.average}} {{results.overallGrade}} {{results.position}} {{results.studentCount}}
-{{remarks.teacher}} {{remarks.principal}} {{signatures.teacher}} {{signatures.principal}} {{signatures.stamp}} {{generated.date}}
+{{remarks.teacherName}} {{remarks.teacher}} {{remarks.principalName}} {{remarks.principal}} {{signatures.teacher}} {{signatures.principal}} {{signatures.stamp}} {{generated.date}}
 
 RENDERING RULES:
 1. The subject/result table is ONE <tbody> wrapped in a marker element:

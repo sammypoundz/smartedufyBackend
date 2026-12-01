@@ -969,6 +969,7 @@ model ReportCardTemplate {
   originalPages       Int? // page count for PDFs / 1 for images
   htmlTemplate        String? // approved/generated HTML with data placeholders
   cssTemplate         String? // approved/generated CSS (kept separate from HTML)
+  reportCardDefaults  String? // JSON: editable report remarks, principal details and next-term date
   fieldMappings       String? // JSON: placeholder -> data-source binding map
   tableConfigurations String? // JSON: subject-table column order / dynamic-row config
   pageConfigurations  String? // JSON: page size, orientation, margins, multi-page breaks
