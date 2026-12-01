@@ -26,6 +26,7 @@ import { documentToPageImages } from "../services/pdfUtils";
 import { PDFDocument } from "pdf-lib";
 import {
   buildTemplateData,
+  DEFAULT_STUDENT_AVATAR,
   parseReportCardDefaults,
   renderTemplateHtml,
   generateReportCardPdf,
@@ -50,6 +51,31 @@ function isReportCardDefaults(value: unknown): value is ReportCardDefaults {
     "principalSignature",
     "nextTermBegins",
   ].every((field) => typeof defaults[field] === "string");
+}
+
+const STUDENT_REPORT_CARD_DETAIL_FIELDS = [
+  "formTeacherName",
+  "teacherRemark",
+  "principalName",
+  "principalRemark",
+  "principalSignature",
+  "nextTermBegins",
+] as const;
+
+type StudentReportCardDetailInput = Record<
+  (typeof STUDENT_REPORT_CARD_DETAIL_FIELDS)[number],
+  string
+>;
+
+function isStudentReportCardDetailInput(
+  value: unknown,
+): value is StudentReportCardDetailInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const details = value as Record<string, unknown>;
+  return STUDENT_REPORT_CARD_DETAIL_FIELDS.every(
+    (field) =>
+      typeof details[field] === "string" && details[field].length <= 4000,
+  );
 }
 
 // ============================ Upload storage ============================
@@ -558,7 +584,7 @@ router.get(
 /** Lightweight sample data (no DB writes, no student PII). */
 function sampleData(defaults: ReportCardDefaults): any {
   const esc = (s: string) => s;
-  return {
+  const data = {
     school: {
       name: esc("Sample International School"),
       logoUrl: "",
@@ -666,6 +692,8 @@ function sampleData(defaults: ReportCardDefaults): any {
     grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
     generated: { date: new Date().toLocaleDateString("en-GB") },
   };
+  data.student.photoUrl = DEFAULT_STUDENT_AVATAR;
+  return data;
 }
 
 /**
@@ -857,6 +885,109 @@ router.get(
 );
 
 // ============================ Report card endpoints ============================
+
+/** GET /api/report-cards/student/:studentId/details — per-student, per-term details. */
+router.get(
+  "/report-cards/student/:studentId/details",
+  authMiddleware,
+  privilegeGuard("reports"),
+  async (req: Request, res: Response) => {
+    try {
+      const tenantId = requireTenant();
+      const studentId = getString(req.params.studentId);
+      const academicSessionId = String(req.query.academicSessionId || "");
+      const term = String(req.query.term || "");
+      if (!academicSessionId || !term)
+        return res
+          .status(400)
+          .json({ error: "academicSessionId and term are required" });
+
+      const student = await prisma.student.findFirst({
+        where: { id: studentId, schoolId: tenantId },
+        select: { id: true },
+      });
+      if (!student) return res.status(404).json({ error: "Student not found" });
+
+      const details = await prisma.studentReportCardDetail.findUnique({
+        where: {
+          studentId_academicSessionId_term: {
+            studentId,
+            academicSessionId,
+            term,
+          },
+        },
+      });
+      res.json({ details });
+    } catch (err: any) {
+      handleError(res, err, "Failed to load student report details");
+    }
+  },
+);
+
+/** PUT /api/report-cards/student/:studentId/details — save per-student details. */
+router.put(
+  "/report-cards/student/:studentId/details",
+  authMiddleware,
+  privilegeGuard("reports"),
+  async (req: Request, res: Response) => {
+    try {
+      const tenantId = requireTenant();
+      const studentId = getString(req.params.studentId);
+      const { academicSessionId, term, details } = req.body || {};
+      if (
+        typeof academicSessionId !== "string" ||
+        typeof term !== "string" ||
+        !academicSessionId ||
+        !term ||
+        !isStudentReportCardDetailInput(details)
+      )
+        return res.status(400).json({ error: "Invalid report-card details" });
+
+      const [student, academicYear] = await Promise.all([
+        prisma.student.findFirst({
+          where: { id: studentId, schoolId: tenantId },
+          select: { id: true },
+        }),
+        prisma.academicYear.findFirst({
+          where: { id: academicSessionId, schoolId: tenantId },
+          select: { id: true },
+        }),
+      ]);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      if (!academicYear)
+        return res.status(404).json({ error: "Academic session not found" });
+
+      const detailValues: StudentReportCardDetailInput = {
+        formTeacherName: details.formTeacherName,
+        teacherRemark: details.teacherRemark,
+        principalName: details.principalName,
+        principalRemark: details.principalRemark,
+        principalSignature: details.principalSignature,
+        nextTermBegins: details.nextTermBegins,
+      };
+      const saved = await prisma.studentReportCardDetail.upsert({
+        where: {
+          studentId_academicSessionId_term: {
+            studentId,
+            academicSessionId,
+            term,
+          },
+        },
+        create: {
+          schoolId: tenantId,
+          studentId,
+          academicSessionId,
+          term,
+          ...detailValues,
+        },
+        update: detailValues,
+      });
+      res.json({ details: saved });
+    } catch (err: any) {
+      handleError(res, err, "Failed to save student report details");
+    }
+  },
+);
 
 /** GET /api/report-cards/student/:studentId/preview — bound HTML preview (no PDF). */
 router.get(

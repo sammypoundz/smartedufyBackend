@@ -80,6 +80,7 @@ model School {
   // AI Report Designer
   reportCardAssignments ReportCardAssignment[]
   generatedReportCards  GeneratedReportCard[]
+  reportCardDetails     StudentReportCardDetail[]
 }
 
 // ========== USER ==========
@@ -164,6 +165,7 @@ model Student {
   resultEpins          ResultEpin[]
   linkRequests         ParentStudentLink[]
   generatedReportCards GeneratedReportCard[]
+  reportCardDetails    StudentReportCardDetail[]
   bookLoans            BookLoan[]
   bookFees             BookFee[]
 
@@ -1047,6 +1049,27 @@ model GeneratedReportCard {
   @@unique([studentId, academicSessionId, term]) // one current card per student/term; regen replaces the row
   @@index([schoolId, classId])
   @@index([templateId])
+}
+
+model StudentReportCardDetail {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  schoolId           String   @db.ObjectId
+  school             School   @relation(fields: [schoolId], references: [id])
+  studentId          String   @db.ObjectId
+  student            Student  @relation(fields: [studentId], references: [id])
+  academicSessionId  String   @db.ObjectId
+  term               String
+  formTeacherName    String   @default("")
+  teacherRemark      String   @default("")
+  principalName      String   @default("")
+  principalRemark    String   @default("")
+  principalSignature String   @default("")
+  nextTermBegins     String   @default("")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([studentId, academicSessionId, term])
+  @@index([schoolId, academicSessionId, term])
 }
 
 // ========== ID GENERATOR ==========

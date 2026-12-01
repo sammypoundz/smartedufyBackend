@@ -26,6 +26,9 @@ const REPORT_CARD_DIR = "uploads/report-cards";
 if (!fs.existsSync(REPORT_CARD_DIR))
   fs.mkdirSync(REPORT_CARD_DIR, { recursive: true });
 
+export const DEFAULT_STUDENT_AVATAR =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+PHJlY3Qgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiIGZpbGw9IiNmM2Y0ZjYiLz48Y2lyY2xlIGN4PSI2MCIgY3k9IjQzIiByPSIyMiIgZmlsbD0iIzljYTNhZiIvPjxwYXRoIGQ9Ik0xOCAxMTJjNC0yNyAyMC00MyA0Mi00M3MzOCAxNiA0MiA0MyIgZmlsbD0iIzljYTNhZiIvPjwvc3ZnPg==";
+
 // ------------------------- Template data builder -------------------------
 
 export interface ReportTemplateData {
@@ -142,6 +145,15 @@ export async function buildTemplateData(opts: {
 
   const session = await prisma.academicYear.findUnique({
     where: { id: opts.academicSessionId },
+  });
+  const reportCardDetails = await prisma.studentReportCardDetail.findUnique({
+    where: {
+      studentId_academicSessionId_term: {
+        studentId: opts.studentId,
+        academicSessionId: opts.academicSessionId,
+        term: opts.term,
+      },
+    },
   });
 
   // Subject results for this student/term/session — same data source the
@@ -292,7 +304,7 @@ export async function buildTemplateData(opts: {
     student: {
       name: esc(student.name),
       admissionNumber: esc(student.admissionNumber || ""),
-      photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E",
+      photoUrl: DEFAULT_STUDENT_AVATAR,
       gender: esc(student.gender),
       className: esc((student as any).class?.name || ""),
       armName: esc((student as any).arm?.letter || ""),
@@ -300,7 +312,9 @@ export async function buildTemplateData(opts: {
     session: { year: esc(session?.name || "") },
     term: {
       name: esc(termInfo?.name || opts.term),
-      nextTermBegins: esc(defaults.nextTermBegins),
+      nextTermBegins: esc(
+        reportCardDetails?.nextTermBegins || defaults.nextTermBegins,
+      ),
     },
     attendance: {
       present,
@@ -327,14 +341,24 @@ export async function buildTemplateData(opts: {
       subjectList: rows.map((r) => r.subject).join(", "),
     },
     remarks: {
-      teacherName: esc(student.arm?.teacher?.name || defaults.formTeacherName),
-      teacher: esc(defaults.teacherRemark),
-      principalName: esc(defaults.principalName),
-      principal: esc(defaults.principalRemark),
+      teacherName: esc(
+        reportCardDetails?.formTeacherName ||
+          student.arm?.teacher?.name ||
+          defaults.formTeacherName,
+      ),
+      teacher: esc(reportCardDetails?.teacherRemark || defaults.teacherRemark),
+      principalName: esc(
+        reportCardDetails?.principalName || defaults.principalName,
+      ),
+      principal: esc(
+        reportCardDetails?.principalRemark || defaults.principalRemark,
+      ),
     },
     signatures: {
       teacher: "",
-      principal: esc(defaults.principalSignature),
+      principal: esc(
+        reportCardDetails?.principalSignature || defaults.principalSignature,
+      ),
       stamp: "",
     },
     grade: { details: gradeDetails },
