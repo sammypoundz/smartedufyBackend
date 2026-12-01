@@ -27,7 +27,7 @@ const DEFAULT_CSS = `
   .rc-school-name { margin: 0; color: #03a9df; font-size: 25px; text-transform: uppercase; }
   .rc-school p { margin: 3px 0; font-size: 10px; }
   .rc-title { margin: 7px 0 0; color: #ec407a; font-size: 17px; text-transform: uppercase; }
-  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 50%; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
+  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 4px; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
   .rc-photo img { width: 100%; height: 100%; object-fit: cover; }
   .rc-photo-placeholder { font-size: 38px; line-height: 1; }
   .rc-stats { display: grid; grid-template-columns: 1.35fr 1.35fr 1fr; border: 1px solid #d1d5db; min-height: 118px; }
@@ -58,7 +58,7 @@ function defaultHtml(): string {
   <div class="rc">
     <div class="rc-header">
       <div class="rc-logo">
-        <img src="{{school.logoUrl}}" alt="{{school.name}} logo" />
+        <img src="{{school.logoUrl}}" alt="" />
         <div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>
       </div>
       <div class="rc-school">
