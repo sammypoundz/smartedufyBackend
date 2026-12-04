@@ -466,6 +466,7 @@ export function renderTemplateHtml(
     body { margin: 0; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; }
     img { object-fit: contain; }
     ${safeCss}
+    body { display: flex; flex-direction: column; align-items: center; }
     .rc-assessments, .rc-traits {
       height: auto !important;
       min-height: 220px;
@@ -665,13 +666,14 @@ export async function renderPdf(
         document.body.style.position = "relative";
         report.style.position = "absolute";
         report.style.top = "0";
-        report.style.left = "0";
         report.style.margin = "0";
         report.style.transformOrigin = "top left";
         const width = Math.max(report.scrollWidth, report.offsetWidth);
         const height = Math.max(report.scrollHeight, report.offsetHeight);
         const scale = Math.min(1, availableWidth / width, availableHeight / height);
-        report.style.transform = `scale(${scale * 0.995})`;
+        const appliedScale = scale * 0.995;
+        report.style.left = `${Math.max(0, (availableWidth - width * appliedScale) / 2)}px`;
+        report.style.transform = `scale(${appliedScale})`;
       },
       {
         availableWidth:
