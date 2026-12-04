@@ -645,9 +645,13 @@ export async function renderPdf(
       ({
         availableWidth,
         availableHeight,
+        pageWidth,
+        leftMargin,
       }: {
         availableWidth: number;
         availableHeight: number;
+        pageWidth: number;
+        leftMargin: number;
       }) => {
         const report =
           document.querySelector<HTMLElement>("body > .rc") ||
@@ -672,7 +676,7 @@ export async function renderPdf(
         const height = Math.max(report.scrollHeight, report.offsetHeight);
         const scale = Math.min(1, availableWidth / width, availableHeight / height);
         const appliedScale = scale * 0.995;
-        report.style.left = `${Math.max(0, (availableWidth - width * appliedScale) / 2)}px`;
+        report.style.left = `${pageWidth / 2 - leftMargin - (width * appliedScale) / 2}px`;
         report.style.transform = `scale(${appliedScale})`;
       },
       {
@@ -680,6 +684,8 @@ export async function renderPdf(
           ((pageWidthMm - margin.left - margin.right) * 96) / 25.4,
         availableHeight:
           ((pageHeightMm - margin.top - margin.bottom) * 96) / 25.4,
+        pageWidth: (pageWidthMm * 96) / 25.4,
+        leftMargin: (margin.left * 96) / 25.4,
       },
     );
     const pdf = await page.pdf({
