@@ -7,8 +7,8 @@ variables in the backend environment:
 
 ```env
 OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=google/gemini-2.5-flash
+OPENROUTER_MODEL=google/gemini-3.5-flash
 ```
 
-`OPENROUTER_MODEL` is optional; the default is `google/gemini-2.5-flash`.
+`OPENROUTER_MODEL` is optional; the default is `google/gemini-3.5-flash`.
 Choose a vision-capable model available to your OpenRouter account.

@@ -1,7 +1,7 @@
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 export const OPENROUTER_MODEL =
-  process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash";
+  process.env.OPENROUTER_MODEL || "google/gemini-3.5-flash";
 
 type OpenRouterContentPart =
   | { type: "text"; text: string }
@@ -65,9 +65,11 @@ export async function callOpenRouter(
     );
     throw Object.assign(
       new Error(
-        response.status === 503
-          ? "AI model is temporarily unavailable. Please retry in a moment."
-          : `AI request failed (status ${response.status}).`,
+        response.status === 404
+          ? "The configured AI model was not found on OpenRouter. Set OPENROUTER_MODEL to an available vision-capable model."
+          : response.status === 503
+            ? "AI model is temporarily unavailable. Please retry in a moment."
+            : `AI request failed (status ${response.status}).`,
       ),
       {
         status: [429, 500, 503].includes(response.status)
