@@ -466,6 +466,16 @@ export function renderTemplateHtml(
     body { margin: 0; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; }
     img { object-fit: contain; }
     ${safeCss}
+    .rc-assessments, .rc-traits {
+      height: auto !important;
+      min-height: 220px;
+      padding-bottom: 16px;
+      margin-bottom: 16px;
+      overflow: visible !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .rc-remark, .rc-signature, .rc-resumption { clear: both; }
   </style></head><body>${bound}</body></html>`;
 }
 

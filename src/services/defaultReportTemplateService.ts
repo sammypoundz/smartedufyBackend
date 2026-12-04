@@ -51,7 +51,7 @@ const DEFAULT_CSS = `
   .rc-table th:first-child, .rc-table td:first-child { width: 19%; text-align: left; padding-left: 5px; }
   .rc-table th:nth-last-child(1), .rc-table td:nth-last-child(1) { width: 9%; }
   .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
-  .rc-assessments { min-height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-assessments { min-height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; padding-bottom: 16px; margin-bottom: 16px; }
   .rc-assessments table { width: 100%; border-collapse: collapse; font-size: 8.5px; }
   .rc-assessments th { background: #03a9df; color: #fff; }
   .rc-assessments th, .rc-assessments td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }
