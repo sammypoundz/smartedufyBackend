@@ -276,8 +276,8 @@ export const reportTemplateService = {
 
   /**
    * Assign an APPROVED template to classes for a session (+ optional term).
-   * Deactivates conflicting active assignments for the affected classes so a
-   * class always resolves to exactly ONE active template.
+   * Removes the affected classes from other active assignments so the previous
+   * template remains assigned to any classes that were not selected.
    */
   async assign(input: {
     templateId: string;
@@ -314,22 +314,25 @@ export const reportTemplateService = {
         isActive: true,
       },
     });
-    const termKey = (a: { term: string | null }) =>
-      (a.term ?? "") === (input.term ?? "");
     for (const a of existing) {
       if (a.templateId === input.templateId) continue;
       const overlap = a.classIds.filter((c) => input.classIds.includes(c));
       if (overlap.length > 0) {
         await prisma.reportCardAssignment.update({
           where: { id: a.id },
-          data: { isActive: false },
+          data:
+            overlap.length === a.classIds.length
+              ? { isActive: false }
+              : { classIds: a.classIds.filter((c) => !input.classIds.includes(c)) },
         });
       }
     }
 
     // Upsert own assignment for these classes.
     const own = existing.find(
-      (a) => a.templateId === input.templateId && termKey(a),
+      (a) =>
+        a.templateId === input.templateId &&
+        (a.term ?? "") === (input.term ?? ""),
     );
     if (own) {
       const merged = [...new Set([...own.classIds, ...input.classIds])];
