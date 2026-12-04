@@ -121,6 +121,60 @@ function handleError(res: Response, err: any, fallback = "Request failed") {
   res.status(status).json({ error: err?.message || fallback });
 }
 
+/** Regenerate stored PDFs on access when their template version is outdated. */
+async function refreshReportCardForCurrentTemplate<
+  T extends {
+    id: string;
+    templateId: string;
+    templateVersion: number;
+    generatedFileUrl: string | null;
+    studentId: string;
+    academicSessionId: string;
+    term: string;
+    classId: string;
+  },
+>(
+  card: T,
+  schoolId: string,
+  userId: string,
+): Promise<T> {
+  const template = await reportTemplateService.getById(card.templateId, schoolId);
+  if (!template?.htmlTemplate)
+    throw Object.assign(new Error("The report-card template is no longer available"), {
+      status: 404,
+    });
+  if (template.version === card.templateVersion && card.generatedFileUrl) {
+    return card;
+  }
+
+  const { fileUrl } = await generateReportCardPdf({
+    template: {
+      id: template.id,
+      version: template.version,
+      htmlTemplate: template.htmlTemplate,
+      cssTemplate: template.cssTemplate || "",
+      pageConfigurations: template.pageConfigurations,
+      reportCardDefaults: template.reportCardDefaults,
+    },
+    studentId: card.studentId,
+    academicSessionId: card.academicSessionId,
+    term: card.term,
+    classId: card.classId,
+  });
+  const updated = await prisma.generatedReportCard.update({
+    where: { id: card.id },
+    data: {
+      templateVersion: template.version,
+      generatedFileUrl: fileUrl,
+      generationStatus: "DONE",
+      generationError: null,
+      generatedAt: new Date(),
+      generatedBy: userId,
+    },
+  });
+  return { ...card, ...updated };
+}
+
 // ============================ Template endpoints ============================
 
 /** GET /api/report-templates — designer dashboard list. */
@@ -1235,6 +1289,7 @@ router.get(
   privilegeGuard("reports"),
   async (req: Request, res: Response) => {
     try {
+      const user = requireAuth(req);
       const tenantId = requireTenant();
       const classId = getString(req.params.classId);
       const academicSessionId = String(req.query.academicSessionId || "");
@@ -1259,6 +1314,19 @@ router.get(
           .status(404)
           .json({ error: "No generated report cards for this class/term yet" });
 
+      const currentCards = [];
+      const BATCH = 5;
+      for (let i = 0; i < cards.length; i += BATCH) {
+        const refreshed = await Promise.all(
+          cards
+            .slice(i, i + BATCH)
+            .map((card) =>
+              refreshReportCardForCurrentTemplate(card, tenantId, user.id),
+            ),
+        );
+        currentCards.push(...refreshed);
+      }
+
       const archiverMod = await import("archiver");
       const archiverFn = (archiverMod as any).default || archiverMod;
       const archive = archiverFn("zip", { zlib: { level: 9 } });
@@ -1268,7 +1336,7 @@ router.get(
         `attachment; filename="report-cards-${term}.zip"`,
       );
       archive.pipe(res);
-      for (const c of cards) {
+      for (const c of currentCards) {
         if (!c.generatedFileUrl) continue;
         try {
           const pdfBuffer = await resolveStoredFile(c.generatedFileUrl);
@@ -1297,6 +1365,7 @@ router.get(
   privilegeGuard("reports"),
   async (req: Request, res: Response) => {
     try {
+      const user = requireAuth(req);
       const tenantId = requireTenant();
       const studentId = getString(req.params.studentId);
       const academicSessionId = String(req.query.academicSessionId || "");
@@ -1310,10 +1379,17 @@ router.get(
           generationStatus: "DONE",
         },
       });
-      if (!card?.generatedFileUrl)
+      if (!card)
+        return res.status(404).json({ error: "No generated report card" });
+      const currentCard = await refreshReportCardForCurrentTemplate(
+        card,
+        tenantId,
+        user.id,
+      );
+      if (!currentCard.generatedFileUrl)
         return res.status(404).json({ error: "No generated report card" });
       try {
-        const { buffer } = await resolveStoredFile(card.generatedFileUrl);
+        const { buffer } = await resolveStoredFile(currentCard.generatedFileUrl);
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader(
           "Content-Disposition",
