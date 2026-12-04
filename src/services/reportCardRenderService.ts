@@ -476,7 +476,54 @@ export function renderTemplateHtml(
       page-break-inside: avoid;
     }
     .rc-remark, .rc-signature, .rc-resumption { clear: both; }
-  </style></head><body>${bound}</body></html>`;
+  </style><script>
+    (() => {
+      const adjustAssessmentRemarks = () => {
+        const root = document.querySelector(".rc");
+        if (!root) return;
+        const sections = Array.from(root.children);
+        const assessmentIndex = sections.findIndex(section =>
+          section.matches(".rc-assessments, .rc-traits"),
+        );
+        if (assessmentIndex < 0) return;
+        const assessment = sections[assessmentIndex];
+        const remarks = sections.slice(assessmentIndex + 1).filter(section =>
+          section.matches(".rc-remark, .rc-signature, .rc-resumption"),
+        );
+        if (remarks.length === 0) return;
+        const assessmentBottom =
+          assessment.getBoundingClientRect().bottom + window.scrollY;
+        const firstRemarkTop =
+          remarks[0].getBoundingClientRect().top + window.scrollY;
+        const adjustment = assessmentBottom + 16 - firstRemarkTop;
+        if (adjustment <= 0) return;
+
+        let flowSpacingApplied = false;
+        remarks.forEach(remark => {
+          const position = getComputedStyle(remark).position;
+          if (position === "absolute") {
+            const currentTop = parseFloat(remark.style.top);
+            if (Number.isFinite(currentTop)) {
+              remark.style.top = \`\${currentTop + adjustment}px\`;
+            } else {
+              remark.style.top = \`\${remark.getBoundingClientRect().top - root.getBoundingClientRect().top + adjustment}px\`;
+            }
+          } else if (!flowSpacingApplied) {
+            const currentMargin = parseFloat(getComputedStyle(remark).marginTop) || 0;
+            remark.style.marginTop = \`\${currentMargin + adjustment}px\`;
+            flowSpacingApplied = true;
+          }
+        });
+      };
+      document.addEventListener("DOMContentLoaded", () => {
+        requestAnimationFrame(() => requestAnimationFrame(adjustAssessmentRemarks));
+      }, { once: true });
+      window.addEventListener("load", adjustAssessmentRemarks, { once: true });
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(adjustAssessmentRemarks);
+      }
+    })();
+  </script></head><body>${bound}</body></html>`;
 }
 
 // ------------------------------ PDF rendering ------------------------------
