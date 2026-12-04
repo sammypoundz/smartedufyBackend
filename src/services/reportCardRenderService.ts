@@ -469,7 +469,7 @@ export function renderTemplateHtml(
     .rc-assessments, .rc-traits {
       height: auto !important;
       min-height: 220px;
-      padding-bottom: 16px;
+      padding-bottom: 32px;
       margin-bottom: 16px;
       overflow: visible !important;
       break-inside: avoid;
@@ -478,49 +478,58 @@ export function renderTemplateHtml(
     .rc-remark, .rc-signature, .rc-resumption { clear: both; }
   </style><script>
     (() => {
-      const adjustAssessmentRemarks = () => {
-        const root = document.querySelector(".rc");
-        if (!root) return;
-        const sections = Array.from(root.children);
-        const assessmentIndex = sections.findIndex(section =>
-          section.matches(".rc-assessments, .rc-traits"),
-        );
-        if (assessmentIndex < 0) return;
-        const assessment = sections[assessmentIndex];
-        const remarks = sections.slice(assessmentIndex + 1).filter(section =>
-          section.matches(".rc-remark, .rc-signature, .rc-resumption"),
-        );
-        if (remarks.length === 0) return;
-        const assessmentBottom =
-          assessment.getBoundingClientRect().bottom + window.scrollY;
-        const firstRemarkTop =
-          remarks[0].getBoundingClientRect().top + window.scrollY;
-        const adjustment = assessmentBottom + 16 - firstRemarkTop;
-        if (adjustment <= 0) return;
-
-        let flowSpacingApplied = false;
-        remarks.forEach(remark => {
-          const position = getComputedStyle(remark).position;
-          if (position === "absolute") {
-            const currentTop = parseFloat(remark.style.top);
-            if (Number.isFinite(currentTop)) {
-              remark.style.top = \`\${currentTop + adjustment}px\`;
-            } else {
-              remark.style.top = \`\${remark.getBoundingClientRect().top - root.getBoundingClientRect().top + adjustment}px\`;
+      const adjustDynamicSections = () => {
+        document.querySelectorAll(".rc").forEach(root => {
+          const sections = Array.from(root.children);
+          const resultsIndex = sections.findIndex(section =>
+            section.matches("table.rc-table, .rc-table") ||
+            section.querySelector("table.rc-table, tbody[data-dynamic-rows='results.rows']"),
+          );
+          if (resultsIndex < 0) return;
+          const precedingSections = [];
+          for (const section of sections.slice(resultsIndex)) {
+            const rect = section.getBoundingClientRect();
+            if (!rect.width || !rect.height) {
+              precedingSections.push(section);
+              continue;
             }
-          } else if (!flowSpacingApplied) {
-            const currentMargin = parseFloat(getComputedStyle(remark).marginTop) || 0;
-            remark.style.marginTop = \`\${currentMargin + adjustment}px\`;
-            flowSpacingApplied = true;
+            let previousBottom = rect.top;
+            for (const preceding of precedingSections) {
+              const previousRect = preceding.getBoundingClientRect();
+              const overlapsHorizontally =
+                rect.left < previousRect.right && rect.right > previousRect.left;
+              if (overlapsHorizontally) {
+                previousBottom = Math.max(previousBottom, previousRect.bottom);
+              }
+            }
+            const previousSection = precedingSections[precedingSections.length - 1];
+            const remarkGap =
+              section.matches(".rc-remark, .rc-signature, .rc-resumption") &&
+              previousSection?.matches(".rc-assessments, .rc-traits")
+                ? 48
+                : 0;
+            const requiredTop = previousBottom + remarkGap;
+            const adjustment = requiredTop - rect.top;
+            if (adjustment > 0) {
+              if (getComputedStyle(section).position === "absolute") {
+                const currentTop = parseFloat(section.style.top);
+                section.style.top = \`\${(Number.isFinite(currentTop) ? currentTop : rect.top - root.getBoundingClientRect().top) + adjustment}px\`;
+              } else {
+                const marginTop = parseFloat(getComputedStyle(section).marginTop) || 0;
+                section.style.marginTop = \`\${marginTop + adjustment}px\`;
+              }
+            }
+            precedingSections.push(section);
           }
         });
       };
       document.addEventListener("DOMContentLoaded", () => {
-        requestAnimationFrame(() => requestAnimationFrame(adjustAssessmentRemarks));
+        requestAnimationFrame(() => requestAnimationFrame(adjustDynamicSections));
       }, { once: true });
-      window.addEventListener("load", adjustAssessmentRemarks, { once: true });
+      window.addEventListener("load", adjustDynamicSections, { once: true });
+      window.addEventListener("report-card:layout", adjustDynamicSections);
       if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(adjustAssessmentRemarks);
+        document.fonts.ready.then(adjustDynamicSections);
       }
     })();
   </script></head><body>${bound}</body></html>`;
@@ -614,6 +623,13 @@ export async function renderPdf(
     await page.addStyleTag({
       content:
         "@media print { html, body { margin: 0 !important; padding: 0 !important; } body { position: relative !important; } }",
+    });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      window.dispatchEvent(new Event("report-card:layout"));
     });
     const margin = pageConfig.marginMm || {
       top: 8,
