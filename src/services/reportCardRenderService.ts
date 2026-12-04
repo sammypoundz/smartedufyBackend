@@ -670,13 +670,35 @@ export async function renderPdf(
         document.body.style.position = "relative";
         report.style.position = "absolute";
         report.style.top = "0";
+        report.style.left = "0";
         report.style.margin = "0";
+        report.style.transform = "none";
         report.style.transformOrigin = "top left";
-        const width = Math.max(report.scrollWidth, report.offsetWidth);
+        const rootRect = report.getBoundingClientRect();
+        const contentRects = [
+          rootRect,
+          ...Array.from(report.querySelectorAll<HTMLElement>("*"))
+            .filter(element => element.getClientRects().length > 0)
+            .map(element => element.getBoundingClientRect()),
+        ];
+        const contentLeft = Math.min(
+          0,
+          ...contentRects.map(rect => rect.left - rootRect.left),
+        );
+        const contentRight = Math.max(
+          report.offsetWidth,
+          report.scrollWidth,
+          ...contentRects.map(rect => rect.right - rootRect.left),
+        );
+        const contentWidth = contentRight - contentLeft;
         const height = Math.max(report.scrollHeight, report.offsetHeight);
-        const scale = Math.min(1, availableWidth / width, availableHeight / height);
+        const scale = Math.min(
+          1,
+          availableWidth / contentWidth,
+          availableHeight / height,
+        );
         const appliedScale = scale * 0.995;
-        report.style.left = `${pageWidth / 2 - leftMargin - (width * appliedScale) / 2}px`;
+        report.style.left = `${pageWidth / 2 - leftMargin - ((contentLeft + contentRight) * appliedScale) / 2}px`;
         report.style.transform = `scale(${appliedScale})`;
       },
       {
