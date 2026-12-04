@@ -26,7 +26,7 @@ export const DEFAULT_REPORT_CARD_DEFAULTS: ReportCardDefaults = {
 const DEFAULT_CSS = `
   * { box-sizing: border-box; }
   body { margin: 0; background: #fff; }
-  .rc { width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 11px; }
+  .rc { position: relative; width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 11px; }
   .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
   .rc-logo { height: 100%; display: grid; place-items: center; }
   .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
@@ -51,7 +51,7 @@ const DEFAULT_CSS = `
   .rc-table th:first-child, .rc-table td:first-child { width: 19%; text-align: left; padding-left: 5px; }
   .rc-table th:nth-last-child(1), .rc-table td:nth-last-child(1) { width: 9%; }
   .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
-  .rc-assessments { height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-assessments { min-height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
   .rc-assessments table { width: 100%; border-collapse: collapse; font-size: 8.5px; }
   .rc-assessments th { background: #03a9df; color: #fff; }
   .rc-assessments th, .rc-assessments td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }
