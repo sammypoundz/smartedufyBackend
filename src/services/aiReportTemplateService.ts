@@ -93,7 +93,7 @@ PLACEHOLDERS (use these EXACT tokens, double-brace style):
 RENDERING RULES:
 1. The subject/result table is ONE <tbody> wrapped in a marker element:
    <tbody data-dynamic-rows="results.rows"> ... ONE prototype <tr> ... </tbody>
-   The prototype row may use {{row.subject}}, {{row.ca}}, {{row.exam}}, {{row.total}}, {{row.grade}}, {{row.remark}}.
+   The prototype row may use {{row.subject}}, {{row.ca}}, {{row.exam}}, {{row.total}}, {{row.average}}, {{row.grade}}, {{row.remark}}.
    The engine clones that row per subject — NEVER hardcode a fixed number of rows.
 2. Do NOT include <html>, <head>, <body>, <script>, <link>, <iframe> or any event handler attributes (onclick etc.). Produce a fragment.
 3. CSS goes ONLY in the "css" field (plain CSS, no @import, no url() to external hosts, no @font-face pointing to remote files). Use safe system font stacks.

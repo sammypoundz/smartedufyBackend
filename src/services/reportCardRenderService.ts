@@ -61,6 +61,7 @@ export interface ReportTemplateData {
       ca: string;
       exam: string;
       total: string;
+      average: string;
       grade: string;
       remark: string;
       // Score-sheet style aliases (single-subject register templates):
@@ -182,6 +183,7 @@ export async function buildTemplateData(opts: {
       ca,
       exam,
       total,
+      average: total,
       grade,
       remark,
       /* Aliases for score-sheet style templates generated from a SINGLE-SUBJECT
