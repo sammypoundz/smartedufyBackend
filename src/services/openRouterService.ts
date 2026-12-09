@@ -29,7 +29,12 @@ interface OpenRouterResponse {
 
 export async function callOpenRouter(
   messages: OpenRouterMessage[],
-  options: { temperature?: number; maxTokens?: number; model?: string } = {},
+  options: {
+    temperature?: number;
+    maxTokens?: number;
+    model?: string;
+    jsonMode?: boolean;
+  } = {},
 ) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -52,7 +57,9 @@ export async function callOpenRouter(
       messages,
       temperature: options.temperature ?? 0,
       max_tokens: options.maxTokens,
-      response_format: { type: "json_object" },
+      ...(options.jsonMode === false
+        ? {}
+        : { response_format: { type: "json_object" } }),
       usage: { include: true },
     }),
   });
