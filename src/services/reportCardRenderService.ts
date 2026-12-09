@@ -169,13 +169,25 @@ export async function buildTemplateData(opts: {
     orderBy: { subjectId: "asc" },
   });
 
+  // Grading scales for this student's class (assigned group wins, else
+  // school-wide ungrouped scales). Grades are recomputed from the total at
+  // render time so stale stored grade strings never show on the card.
+  const classScales = await prisma.gradingScale.findMany({
+    where: student.class?.gradingScaleGroupId
+      ? { groupId: student.class.gradingScaleGroupId }
+      : { groupId: null, schoolId: student.schoolId },
+    orderBy: { minScore: "desc" },
+  });
+  const scaleFor = (score: number) =>
+    classScales.find((s) => score >= s.minScore && score <= s.maxScore);
+
   const rows = results.map((r, idx) => {
     const rowIndex = idx + 1;
     const subjectName = r.subject?.name || "—";
     const ca = String(r.ca);
     const exam = String(r.exam);
     const total = String(r.total);
-    const grade = r.grade || "—";
+    const grade = scaleFor(r.total)?.grade || r.grade || "—";
     const remark = gradeRemark(r.total);
     return {
       // Canonical schema (see aiReportTemplateService.SUPPORTED_PLACEHOLDERS)
