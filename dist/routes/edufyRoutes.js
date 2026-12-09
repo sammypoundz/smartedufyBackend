@@ -53,6 +53,20 @@ function detectIntent(text) {
         return "SCHOOL_DATA";
     return "GENERAL";
 }
+function parseJsonResponse(text) {
+    try {
+        return JSON.parse(text);
+    }
+    catch {
+        const match = text.match(/\{[\s\S]*\}/);
+        if (!match) {
+            throw Object.assign(new Error("AI returned an invalid document extraction response."), {
+                status: 422,
+            });
+        }
+        return JSON.parse(match[0]);
+    }
+}
 router.get("/conversations", async (req, res) => {
     const conversations = await prisma_1.prisma.aiConversation.findMany({
         where: { schoolId: req.user.schoolId, userId: req.user.id },
@@ -119,12 +133,63 @@ router.post("/chat", upload.array("attachments", 5), async (req, res) => {
         let reply;
         let task = { intent, status: "ANSWERED" };
         const image = files.find((file) => file.mimetype.startsWith("image/"));
-        if (image && (intent === "RESULT_SCANNER" || (intent === "GENERAL" && /result|mark|score/i.test(parsed.data.message)))) {
+        if (image && intent === "RESULT_SCANNER") {
             const students = await (0, aiService_1.extractResultSheet)(image.buffer, image.mimetype);
             reply = students.length
                 ? `I extracted ${students.length} student record${students.length === 1 ? "" : "s"} from the result sheet. Review the records before applying any changes.`
                 : "I could not find any student rows in the uploaded result sheet.";
             task = { intent: "RESULT_SCANNER", status: "REVIEW_REQUIRED", count: students.length, data: students };
+        }
+        else if (image) {
+            const result = await (0, openRouterService_1.callOpenRouter)([
+                {
+                    role: "user",
+                    content: [
+                        {
+                            type: "text",
+                            text: `Analyze this image and extract the information that is visibly present. Identify the document or image type, preserve names, numbers, dates, labels and table rows accurately, and do not infer missing values. Mark unclear text as uncertain. Return only JSON with this shape: {"documentType":"short type","summary":"brief summary","extractedText":"faithful transcription, preserving rows and columns as readable text","uncertainItems":["unclear item, if any"]}.`,
+                        },
+                        {
+                            type: "image_url",
+                            image_url: {
+                                url: `data:${image.mimetype};base64,${image.buffer.toString("base64")}`,
+                            },
+                        },
+                    ],
+                },
+            ], {
+                temperature: 0,
+                maxTokens: 2000,
+                model: process.env.OPENROUTER_VISION_MODEL || openRouterService_1.OPENROUTER_MODEL,
+            });
+            const extracted = zod_1.z.object({
+                documentType: zod_1.z.string().default("Image"),
+                summary: zod_1.z.string().default(""),
+                extractedText: zod_1.z.string().default(""),
+                uncertainItems: zod_1.z.array(zod_1.z.string()).default([]),
+            }).parse(parseJsonResponse(result.text));
+            const inputTokens = result.usage?.prompt_tokens || 0;
+            const outputTokens = result.usage?.completion_tokens || 0;
+            const reportedCost = result.usage?.cost;
+            usage = {
+                model: result.model,
+                generationId: result.id,
+                inputTokens,
+                outputTokens,
+                costUsd: typeof reportedCost === "number"
+                    ? reportedCost
+                    : (0, aiUsageService_1.estimateCostUsd)(result.model, inputTokens, outputTokens),
+                costUsdEstimated: typeof reportedCost !== "number",
+            };
+            reply = [
+                `**Document type:** ${extracted.documentType}`,
+                extracted.summary,
+                extracted.extractedText ? `**Extracted information:**\n${extracted.extractedText}` : "",
+                extracted.uncertainItems.length
+                    ? `**Please review these unclear items:**\n${extracted.uncertainItems.map((item) => `- ${item}`).join("\n")}`
+                    : "",
+            ].filter(Boolean).join("\n\n");
+            task = { intent: "DOCUMENT_EXTRACTION", status: "REVIEW_REQUIRED", ...extracted };
         }
         else if (files.length) {
             const names = files.map((file) => file.originalname).join(", ");
@@ -205,7 +270,11 @@ router.post("/chat", upload.array("attachments", 5), async (req, res) => {
         await (0, aiUsageService_1.logAiUsage)({
             schoolId,
             userId,
-            operation: task.intent === "RESULT_SCANNER" ? "RESULT_SCAN" : "ASK_EDUFY_CHAT",
+            operation: task.intent === "RESULT_SCANNER"
+                ? "RESULT_SCAN"
+                : task.intent === "DOCUMENT_EXTRACTION"
+                    ? "IMAGE_DATA_EXTRACTION"
+                    : "ASK_EDUFY_CHAT",
             provider: "openrouter",
             model: usage?.model || openRouterService_1.OPENROUTER_MODEL,
             generationId: usage?.generationId,
