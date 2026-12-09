@@ -13,6 +13,7 @@ type OpenRouterMessage = {
 };
 
 interface OpenRouterResponse {
+  id?: string;
   model?: string;
   choices?: {
     message?: {
@@ -28,7 +29,7 @@ interface OpenRouterResponse {
 
 export async function callOpenRouter(
   messages: OpenRouterMessage[],
-  options: { temperature?: number; maxTokens?: number } = {},
+  options: { temperature?: number; maxTokens?: number; model?: string } = {},
 ) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -47,7 +48,7 @@ export async function callOpenRouter(
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: OPENROUTER_MODEL,
+      model: options.model || OPENROUTER_MODEL,
       messages,
       temperature: options.temperature ?? 0,
       max_tokens: options.maxTokens,
@@ -90,7 +91,8 @@ export async function callOpenRouter(
 
   return {
     text,
-    model: data.model || OPENROUTER_MODEL,
+    id: data.id,
+    model: data.model || options.model || OPENROUTER_MODEL,
     usage: data.usage || {},
   };
 }

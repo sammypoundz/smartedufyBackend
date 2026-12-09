@@ -36,7 +36,8 @@ exports.SUPPORTED_PLACEHOLDERS = [
     "results.rows", "results.subjectCount", "results.subjectList", "results.totalScore", "results.average",
     "results.overallGrade", "results.position", "results.studentCount",
     // remarks
-    "remarks.teacher", "remarks.principal",
+    "remarks.teacherName", "remarks.teacher",
+    "remarks.principalName", "remarks.principal",
     // signatures
     "signatures.teacher", "signatures.principal", "signatures.stamp",
     // meta
@@ -63,12 +64,12 @@ PLACEHOLDERS (use these EXACT tokens, double-brace style):
 {{session.year}} {{term.name}} {{term.nextTermBegins}}
 {{attendance.present}} {{attendance.absent}} {{attendance.total}} {{attendance.percentage}}
 {{results.rows}} {{results.subjectCount}} {{results.subjectList}} {{results.totalScore}} {{results.average}} {{results.overallGrade}} {{results.position}} {{results.studentCount}}
-{{remarks.teacher}} {{remarks.principal}} {{signatures.teacher}} {{signatures.principal}} {{signatures.stamp}} {{generated.date}}
+{{remarks.teacherName}} {{remarks.teacher}} {{remarks.principalName}} {{remarks.principal}} {{signatures.teacher}} {{signatures.principal}} {{signatures.stamp}} {{generated.date}}
 
 RENDERING RULES:
 1. The subject/result table is ONE <tbody> wrapped in a marker element:
    <tbody data-dynamic-rows="results.rows"> ... ONE prototype <tr> ... </tbody>
-   The prototype row may use {{row.subject}}, {{row.ca}}, {{row.exam}}, {{row.total}}, {{row.grade}}, {{row.remark}}.
+   The prototype row may use {{row.subject}}, {{row.ca}}, {{row.exam}}, {{row.total}}, {{row.average}}, {{row.grade}}, {{row.remark}}.
    The engine clones that row per subject — NEVER hardcode a fixed number of rows.
 2. Do NOT include <html>, <head>, <body>, <script>, <link>, <iframe> or any event handler attributes (onclick etc.). Produce a fragment.
 3. CSS goes ONLY in the "css" field (plain CSS, no @import, no url() to external hosts, no @font-face pointing to remote files). Use safe system font stacks.

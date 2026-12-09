@@ -11,13 +11,21 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.defaultReportTemplateService = void 0;
+exports.defaultReportTemplateService = exports.DEFAULT_REPORT_CARD_DEFAULTS = void 0;
 const prisma_1 = __importDefault(require("../config/prisma"));
 const reportTemplateService_1 = require("./reportTemplateService");
+exports.DEFAULT_REPORT_CARD_DEFAULTS = {
+    formTeacherName: "",
+    teacherRemark: "",
+    principalName: "",
+    principalRemark: "",
+    principalSignature: "",
+    nextTermBegins: "",
+};
 const DEFAULT_CSS = `
   * { box-sizing: border-box; }
   body { margin: 0; background: #fff; }
-  .rc { width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 11px; }
+  .rc { position: relative; width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 11px; }
   .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
   .rc-logo { height: 100%; display: grid; place-items: center; }
   .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
@@ -28,7 +36,7 @@ const DEFAULT_CSS = `
   .rc-school-name { margin: 0; color: #03a9df; font-size: 25px; text-transform: uppercase; }
   .rc-school p { margin: 3px 0; font-size: 10px; }
   .rc-title { margin: 7px 0 0; color: #ec407a; font-size: 17px; text-transform: uppercase; }
-  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 50%; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
+  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 4px; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
   .rc-photo img { width: 100%; height: 100%; object-fit: cover; }
   .rc-photo-placeholder { font-size: 38px; line-height: 1; }
   .rc-stats { display: grid; grid-template-columns: 1.35fr 1.35fr 1fr; border: 1px solid #d1d5db; min-height: 118px; }
@@ -42,7 +50,7 @@ const DEFAULT_CSS = `
   .rc-table th:first-child, .rc-table td:first-child { width: 19%; text-align: left; padding-left: 5px; }
   .rc-table th:nth-last-child(1), .rc-table td:nth-last-child(1) { width: 9%; }
   .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
-  .rc-assessments { height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-assessments { min-height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; padding-bottom: 16px; margin-bottom: 16px; }
   .rc-assessments table { width: 100%; border-collapse: collapse; font-size: 8.5px; }
   .rc-assessments th { background: #03a9df; color: #fff; }
   .rc-assessments th, .rc-assessments td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }
@@ -58,7 +66,7 @@ function defaultHtml() {
   <div class="rc">
     <div class="rc-header">
       <div class="rc-logo">
-        <img src="{{school.logoUrl}}" alt="{{school.name}} logo" />
+        <img src="{{school.logoUrl}}" alt="" />
         <div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>
       </div>
       <div class="rc-school">
@@ -162,6 +170,7 @@ exports.defaultReportTemplateService = {
                 cssTemplate: (0, reportTemplateService_1.sanitizeTemplateCss)(DEFAULT_CSS),
                 fieldMappings: JSON.stringify({}),
                 tableConfigurations: JSON.stringify({}),
+                reportCardDefaults: JSON.stringify(exports.DEFAULT_REPORT_CARD_DEFAULTS),
                 pageConfigurations: JSON.stringify({
                     size: "A4",
                     orientation: "portrait",
@@ -187,6 +196,7 @@ exports.defaultReportTemplateService = {
             version: tpl.version,
             html: tpl.htmlTemplate,
             css: tpl.cssTemplate,
+            reportCardDefaults: tpl.reportCardDefaults,
             savedAt: new Date().toISOString(),
             note: "pre-editor",
         });
@@ -199,6 +209,9 @@ exports.defaultReportTemplateService = {
                 cssTemplate: input.cssTemplate
                     ? (0, reportTemplateService_1.sanitizeTemplateCss)(input.cssTemplate)
                     : undefined,
+                reportCardDefaults: input.reportCardDefaults === undefined
+                    ? undefined
+                    : JSON.stringify(input.reportCardDefaults),
                 version: { increment: 1 },
                 previousVersions: JSON.stringify(history.slice(-9)),
                 generationMetadata: JSON.stringify({

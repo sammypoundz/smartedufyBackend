@@ -30,6 +30,7 @@ async function logAiUsage(input) {
                 operation: input.operation,
                 provider: input.provider || "openrouter",
                 model: input.model,
+                generationId: input.generationId,
                 status: input.status,
                 requests: input.requests ?? 1,
                 retries: input.retries ?? 0,

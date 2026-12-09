@@ -10,6 +10,7 @@ export interface AiUsageInput {
   operation: string;
   provider?: string;
   model: string;
+  generationId?: string;
   status: "SUCCESS" | "FAILED";
   requests?: number;
   retries?: number;
@@ -60,6 +61,7 @@ export async function logAiUsage(input: AiUsageInput) {
         operation: input.operation,
         provider: input.provider || "openrouter",
         model: input.model,
+        generationId: input.generationId,
         status: input.status,
         requests: input.requests ?? 1,
         retries: input.retries ?? 0,

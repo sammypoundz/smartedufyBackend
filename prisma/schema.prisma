@@ -1379,6 +1379,7 @@ model AiUsageLog {
   operation        String // RESULT_SCAN | ONBOARDING_EXTRACT | ...
   provider         String   @default("gemini")
   model            String
+  generationId     String?
   status           String // SUCCESS | FAILED
   requests         Int      @default(1)
   retries          Int      @default(0)
@@ -1397,6 +1398,35 @@ model AiUsageLog {
   @@index([schoolId, createdAt])
   @@index([operation, createdAt])
   @@map("ai_usage_logs")
+}
+
+// ---- Ask Edufy AI conversations ----
+model AiConversation {
+  id        String                @id @default(auto()) @map("_id") @db.ObjectId
+  schoolId  String                @db.ObjectId
+  userId    String                @db.ObjectId
+  title     String                @default("New conversation")
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+  messages  AiConversationMessage[]
+
+  @@index([schoolId, userId, updatedAt])
+  @@map("ai_conversations")
+}
+
+model AiConversationMessage {
+  id             String         @id @default(auto()) @map("_id") @db.ObjectId
+  conversationId String         @db.ObjectId
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String
+  attachments    Json?
+  task           Json?
+  status         String         @default("SUCCESS")
+  createdAt      DateTime       @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("ai_conversation_messages")
 }
 
 // ---- Platform expenses (AI costs, hosting, etc.) ----

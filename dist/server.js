@@ -141,6 +141,8 @@ app.use('/api/audit-logs', auditLogs_1.default);
 app.use('/api/question-docs', questionDocRoutes_1.default);
 app.use('/api/offline', offlineRoutes_1.default);
 app.use('/api/ai-scan', aiScanRoutes_1.default);
+const edufyRoutes_1 = __importDefault(require("./routes/edufyRoutes"));
+app.use('/api/edufy', edufyRoutes_1.default);
 app.use('/api/tokens', tokenRoutes_1.default);
 const paymentRoutes_2 = __importDefault(require("./routes/paymentRoutes"));
 app.use('/api/payments', paymentRoutes_2.default);

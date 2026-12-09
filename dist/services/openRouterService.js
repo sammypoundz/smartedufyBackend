@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OPENROUTER_MODEL = void 0;
 exports.callOpenRouter = callOpenRouter;
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
-exports.OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash";
+exports.OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.5-flash";
 async function callOpenRouter(messages, options = {}) {
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) {
@@ -16,7 +16,7 @@ async function callOpenRouter(messages, options = {}) {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({
-            model: exports.OPENROUTER_MODEL,
+            model: options.model || exports.OPENROUTER_MODEL,
             messages,
             temperature: options.temperature ?? 0,
             max_tokens: options.maxTokens,
@@ -27,9 +27,11 @@ async function callOpenRouter(messages, options = {}) {
     if (!response.ok) {
         const detail = await response.text();
         console.error(`OpenRouter API error (${exports.OPENROUTER_MODEL}):`, response.status, detail.slice(0, 500));
-        throw Object.assign(new Error(response.status === 503
-            ? "AI model is temporarily unavailable. Please retry in a moment."
-            : `AI request failed (status ${response.status}).`), {
+        throw Object.assign(new Error(response.status === 404
+            ? "The configured AI model was not found on OpenRouter. Set OPENROUTER_MODEL to an available vision-capable model."
+            : response.status === 503
+                ? "AI model is temporarily unavailable. Please retry in a moment."
+                : `AI request failed (status ${response.status}).`), {
             status: [429, 500, 503].includes(response.status)
                 ? response.status
                 : 502,
@@ -44,7 +46,8 @@ async function callOpenRouter(messages, options = {}) {
             : "";
     return {
         text,
-        model: data.model || exports.OPENROUTER_MODEL,
+        id: data.id,
+        model: data.model || options.model || exports.OPENROUTER_MODEL,
         usage: data.usage || {},
     };
 }

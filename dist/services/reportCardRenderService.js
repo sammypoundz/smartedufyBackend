@@ -13,6 +13,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.DEFAULT_STUDENT_AVATAR = void 0;
+exports.parseReportCardDefaults = parseReportCardDefaults;
 exports.buildTemplateData = buildTemplateData;
 exports.renderTemplateHtml = renderTemplateHtml;
 exports.renderPdf = renderPdf;
@@ -23,21 +25,44 @@ const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const cloudinaryStorage_1 = require("./cloudinaryStorage");
 const reportTemplateService_1 = require("./reportTemplateService");
+const defaultReportTemplateService_1 = require("./defaultReportTemplateService");
 const REPORT_CARD_DIR = "uploads/report-cards";
 if (!fs_1.default.existsSync(REPORT_CARD_DIR))
     fs_1.default.mkdirSync(REPORT_CARD_DIR, { recursive: true });
+exports.DEFAULT_STUDENT_AVATAR = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+PHJlY3Qgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiIGZpbGw9IiNmM2Y0ZjYiLz48Y2lyY2xlIGN4PSI2MCIgY3k9IjQzIiByPSIyMiIgZmlsbD0iIzljYTNhZiIvPjxwYXRoIGQ9Ik0xOCAxMTJjNC0yNyAyMC00MyA0Mi00M3MzOCAxNiA0MiA0MyIgZmlsbD0iIzljYTNhZiIvPjwvc3ZnPg==";
+function parseReportCardDefaults(value) {
+    if (!value)
+        return { ...defaultReportTemplateService_1.DEFAULT_REPORT_CARD_DEFAULTS };
+    const parsed = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("Invalid report-card defaults");
+    const defaults = parsed;
+    return {
+        formTeacherName: typeof defaults.formTeacherName === "string" ? defaults.formTeacherName : "",
+        teacherRemark: typeof defaults.teacherRemark === "string" ? defaults.teacherRemark : "",
+        principalName: typeof defaults.principalName === "string" ? defaults.principalName : "",
+        principalRemark: typeof defaults.principalRemark === "string" ? defaults.principalRemark : "",
+        principalSignature: typeof defaults.principalSignature === "string" ? defaults.principalSignature : "",
+        nextTermBegins: typeof defaults.nextTermBegins === "string" ? defaults.nextTermBegins : "",
+    };
+}
 const esc = (v) => String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 /** Gather everything the template placeholders can bind to — from existing models only. */
-async function buildTemplateData(opts) {
+async function buildTemplateData(opts, defaults = defaultReportTemplateService_1.DEFAULT_REPORT_CARD_DEFAULTS) {
     const student = await prisma_1.default.student.findUnique({
         where: { id: opts.studentId },
         include: {
             class: { select: { name: true, gradingScaleGroupId: true } },
-            arm: { select: { letter: true } },
+            arm: {
+                select: {
+                    letter: true,
+                    teacher: { select: { name: true } },
+                },
+            },
         },
     });
     if (!student)
@@ -48,6 +73,15 @@ async function buildTemplateData(opts) {
     });
     const session = await prisma_1.default.academicYear.findUnique({
         where: { id: opts.academicSessionId },
+    });
+    const reportCardDetails = await prisma_1.default.studentReportCardDetail.findUnique({
+        where: {
+            studentId_academicSessionId_term: {
+                studentId: opts.studentId,
+                academicSessionId: opts.academicSessionId,
+                term: opts.term,
+            },
+        },
     });
     // Subject results for this student/term/session — same data source the
     // result compiler and broadsheet use.
@@ -74,6 +108,7 @@ async function buildTemplateData(opts) {
             ca,
             exam,
             total,
+            average: total,
             grade,
             remark,
             /* Aliases for score-sheet style templates generated from a SINGLE-SUBJECT
@@ -192,13 +227,16 @@ async function buildTemplateData(opts) {
         student: {
             name: esc(student.name),
             admissionNumber: esc(student.admissionNumber || ""),
-            photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E",
+            photoUrl: exports.DEFAULT_STUDENT_AVATAR,
             gender: esc(student.gender),
             className: esc(student.class?.name || ""),
             armName: esc(student.arm?.letter || ""),
         },
         session: { year: esc(session?.name || "") },
-        term: { name: esc(termInfo?.name || opts.term), nextTermBegins: "" },
+        term: {
+            name: esc(termInfo?.name || opts.term),
+            nextTermBegins: esc(reportCardDetails?.nextTermBegins || defaults.nextTermBegins),
+        },
         attendance: {
             present,
             absent,
@@ -222,8 +260,19 @@ async function buildTemplateData(opts) {
             // {{results.subjectList}} for templates that list them under the table.
             subjectList: rows.map((r) => r.subject).join(", "),
         },
-        remarks: { teacherName: "", teacher: "", principalName: "", principal: "" },
-        signatures: { teacher: "", principal: "", stamp: "" },
+        remarks: {
+            teacherName: esc(reportCardDetails?.formTeacherName ||
+                student.arm?.teacher?.name ||
+                defaults.formTeacherName),
+            teacher: esc(reportCardDetails?.teacherRemark || defaults.teacherRemark),
+            principalName: esc(reportCardDetails?.principalName || defaults.principalName),
+            principal: esc(reportCardDetails?.principalRemark || defaults.principalRemark),
+        },
+        signatures: {
+            teacher: "",
+            principal: esc(reportCardDetails?.principalSignature || defaults.principalSignature),
+            stamp: "",
+        },
         grade: { details: gradeDetails },
         generated: { date: new Date().toLocaleDateString("en-GB") },
     };
@@ -318,7 +367,74 @@ function renderTemplateHtml(template, data) {
     body { margin: 0; font-family: 'Segoe UI', Arial, Helvetica, sans-serif; }
     img { object-fit: contain; }
     ${safeCss}
-  </style></head><body>${bound}</body></html>`;
+    body { display: flex; flex-direction: column; align-items: center; }
+    .rc-assessments, .rc-traits {
+      height: auto !important;
+      min-height: 220px;
+      padding-bottom: 32px;
+      margin-bottom: 16px;
+      overflow: visible !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .rc-remark, .rc-signature, .rc-resumption { clear: both; }
+  </style><script>
+    (() => {
+      const adjustDynamicSections = () => {
+        document.querySelectorAll(".rc").forEach(root => {
+          const sections = Array.from(root.children);
+          const resultsIndex = sections.findIndex(section =>
+            section.matches("table.rc-table, .rc-table") ||
+            section.querySelector("table.rc-table, tbody[data-dynamic-rows='results.rows']"),
+          );
+          if (resultsIndex < 0) return;
+          const precedingSections = [];
+          for (const section of sections.slice(resultsIndex)) {
+            const rect = section.getBoundingClientRect();
+            if (!rect.width || !rect.height) {
+              precedingSections.push(section);
+              continue;
+            }
+            let previousBottom = rect.top;
+            for (const preceding of precedingSections) {
+              const previousRect = preceding.getBoundingClientRect();
+              const overlapsHorizontally =
+                rect.left < previousRect.right && rect.right > previousRect.left;
+              if (overlapsHorizontally) {
+                previousBottom = Math.max(previousBottom, previousRect.bottom);
+              }
+            }
+            const previousSection = precedingSections[precedingSections.length - 1];
+            const remarkGap =
+              section.matches(".rc-remark, .rc-signature, .rc-resumption") &&
+              previousSection?.matches(".rc-assessments, .rc-traits")
+                ? 48
+                : 0;
+            const requiredTop = previousBottom + remarkGap;
+            const adjustment = requiredTop - rect.top;
+            if (adjustment > 0) {
+              if (getComputedStyle(section).position === "absolute") {
+                const currentTop = parseFloat(section.style.top);
+                section.style.top = \`\${(Number.isFinite(currentTop) ? currentTop : rect.top - root.getBoundingClientRect().top) + adjustment}px\`;
+              } else {
+                const marginTop = parseFloat(getComputedStyle(section).marginTop) || 0;
+                section.style.marginTop = \`\${marginTop + adjustment}px\`;
+              }
+            }
+            precedingSections.push(section);
+          }
+        });
+      };
+      document.addEventListener("DOMContentLoaded", () => {
+        requestAnimationFrame(() => requestAnimationFrame(adjustDynamicSections));
+      }, { once: true });
+      window.addEventListener("load", adjustDynamicSections, { once: true });
+      window.addEventListener("report-card:layout", adjustDynamicSections);
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(adjustDynamicSections);
+      }
+    })();
+  </script></head><body>${bound}</body></html>`;
 }
 /** Render bound HTML to PDF with Puppeteer using the template's page config. */
 async function renderPdf(boundHtml, pageConfig) {
@@ -387,6 +503,11 @@ async function renderPdf(boundHtml, pageConfig) {
         await page.addStyleTag({
             content: "@media print { html, body { margin: 0 !important; padding: 0 !important; } body { position: relative !important; } }",
         });
+        await page.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            window.dispatchEvent(new Event("report-card:layout"));
+        });
         const margin = pageConfig.marginMm || {
             top: 8,
             right: 8,
@@ -396,7 +517,7 @@ async function renderPdf(boundHtml, pageConfig) {
         const landscape = pageConfig.orientation === "landscape";
         const pageWidthMm = landscape ? 297 : 210;
         const pageHeightMm = landscape ? 210 : 297;
-        await page.evaluate(({ availableWidth, availableHeight, }) => {
+        await page.evaluate(({ availableWidth, availableHeight, pageWidth, leftMargin, }) => {
             const report = document.querySelector("body > .rc") ||
                 (document.body.children.length === 1
                     ? document.body.firstElementChild
@@ -416,14 +537,28 @@ async function renderPdf(boundHtml, pageConfig) {
             report.style.top = "0";
             report.style.left = "0";
             report.style.margin = "0";
+            report.style.transform = "none";
             report.style.transformOrigin = "top left";
-            const width = Math.max(report.scrollWidth, report.offsetWidth);
+            const rootRect = report.getBoundingClientRect();
+            const contentRects = [
+                rootRect,
+                ...Array.from(report.querySelectorAll("*"))
+                    .filter(element => element.getClientRects().length > 0)
+                    .map(element => element.getBoundingClientRect()),
+            ];
+            const contentLeft = Math.min(0, ...contentRects.map(rect => rect.left - rootRect.left));
+            const contentRight = Math.max(report.offsetWidth, report.scrollWidth, ...contentRects.map(rect => rect.right - rootRect.left));
+            const contentWidth = contentRight - contentLeft;
             const height = Math.max(report.scrollHeight, report.offsetHeight);
-            const scale = Math.min(1, availableWidth / width, availableHeight / height);
-            report.style.transform = `scale(${scale * 0.995})`;
+            const scale = Math.min(1, availableWidth / contentWidth, availableHeight / height);
+            const appliedScale = scale * 0.995;
+            report.style.left = `${pageWidth / 2 - leftMargin - ((contentLeft + contentRight) * appliedScale) / 2}px`;
+            report.style.transform = `scale(${appliedScale})`;
         }, {
             availableWidth: ((pageWidthMm - margin.left - margin.right) * 96) / 25.4,
             availableHeight: ((pageHeightMm - margin.top - margin.bottom) * 96) / 25.4,
+            pageWidth: (pageWidthMm * 96) / 25.4,
+            leftMargin: (margin.left * 96) / 25.4,
         });
         const pdf = await page.pdf({
             format: pageConfig.size || "A4",
@@ -448,7 +583,7 @@ async function generateReportCardPdf(opts) {
         studentId: opts.studentId,
         academicSessionId: opts.academicSessionId,
         term: opts.term,
-    });
+    }, parseReportCardDefaults(opts.template.reportCardDefaults));
     const boundHtml = renderTemplateHtml(opts.template, data);
     let pageConfig = {};
     try {

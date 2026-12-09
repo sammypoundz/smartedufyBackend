@@ -57,6 +57,33 @@ const defaultReportTemplateService_1 = require("../services/defaultReportTemplat
 const aiUsageService_1 = require("../services/aiUsageService");
 void aiUsageService_1.logAiUsage;
 const router = (0, express_1.Router)();
+function isReportCardDefaults(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return false;
+    const defaults = value;
+    return [
+        "formTeacherName",
+        "teacherRemark",
+        "principalName",
+        "principalRemark",
+        "principalSignature",
+        "nextTermBegins",
+    ].every((field) => typeof defaults[field] === "string");
+}
+const STUDENT_REPORT_CARD_DETAIL_FIELDS = [
+    "formTeacherName",
+    "teacherRemark",
+    "principalName",
+    "principalRemark",
+    "principalSignature",
+    "nextTermBegins",
+];
+function isStudentReportCardDetailInput(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return false;
+    const details = value;
+    return STUDENT_REPORT_CARD_DETAIL_FIELDS.every((field) => typeof details[field] === "string" && details[field].length <= 4000);
+}
 // ============================ Upload storage ============================
 // Files are held in memory only and pushed to Cloudinary (durable object
 // storage). Render's disk is ephemeral — local paths are never persisted
@@ -94,6 +121,43 @@ function handleError(res, err, fallback = "Request failed") {
     const status = err?.status || 500;
     console.error("ReportDesigner error:", err?.message || err);
     res.status(status).json({ error: err?.message || fallback });
+}
+/** Regenerate stored PDFs on access when their template version is outdated. */
+async function refreshReportCardForCurrentTemplate(card, schoolId, userId) {
+    const template = await reportTemplateService_1.reportTemplateService.getById(card.templateId, schoolId);
+    if (!template?.htmlTemplate)
+        throw Object.assign(new Error("The report-card template is no longer available"), {
+            status: 404,
+        });
+    if (template.version === card.templateVersion && card.generatedFileUrl) {
+        return card;
+    }
+    const { fileUrl } = await (0, reportCardRenderService_1.generateReportCardPdf)({
+        template: {
+            id: template.id,
+            version: template.version,
+            htmlTemplate: template.htmlTemplate,
+            cssTemplate: template.cssTemplate || "",
+            pageConfigurations: template.pageConfigurations,
+            reportCardDefaults: template.reportCardDefaults,
+        },
+        studentId: card.studentId,
+        academicSessionId: card.academicSessionId,
+        term: card.term,
+        classId: card.classId,
+    });
+    const updated = await prisma_1.default.generatedReportCard.update({
+        where: { id: card.id },
+        data: {
+            templateVersion: template.version,
+            generatedFileUrl: fileUrl,
+            generationStatus: "DONE",
+            generationError: null,
+            generatedAt: new Date(),
+            generatedBy: userId,
+        },
+    });
+    return { ...card, ...updated };
 }
 // ============================ Template endpoints ============================
 /** GET /api/report-templates — designer dashboard list. */
@@ -425,7 +489,7 @@ router.get("/report-templates/:id/preview", auth_1.authMiddleware, (0, auth_1.pr
             return res
                 .status(404)
                 .json({ error: "No generated template to preview" });
-        const sample = sampleData();
+        const sample = sampleData((0, reportCardRenderService_1.parseReportCardDefaults)(tpl.reportCardDefaults));
         const html = (0, reportCardRenderService_1.renderTemplateHtml)(tpl, sample);
         res.json({ html, css: (0, reportTemplateService_1.sanitizeTemplateCss)(tpl.cssTemplate || "") });
     }
@@ -434,9 +498,9 @@ router.get("/report-templates/:id/preview", auth_1.authMiddleware, (0, auth_1.pr
     }
 });
 /** Lightweight sample data (no DB writes, no student PII). */
-function sampleData() {
+function sampleData(defaults) {
     const esc = (s) => s;
-    return {
+    const data = {
         school: {
             name: esc("Sample International School"),
             logoUrl: "",
@@ -453,7 +517,7 @@ function sampleData() {
             armName: "A",
         },
         session: { year: "2025/2026" },
-        term: { name: "First Term", nextTermBegins: "6th January 2026" },
+        term: { name: "First Term", nextTermBegins: defaults.nextTermBegins },
         attendance: { present: 118, absent: 6, total: 124, percentage: "95%" },
         results: {
             rows: [
@@ -535,15 +599,17 @@ function sampleData() {
             classAverage: "81.3",
         },
         remarks: {
-            teacherName: "Precious Agwu",
-            teacher: "A hardworking and diligent student. Keep it up.",
-            principalName: "Godswill Uche Chira",
-            principal: "An excellent result. Promoted to the next class.",
+            teacherName: defaults.formTeacherName,
+            teacher: defaults.teacherRemark,
+            principalName: defaults.principalName,
+            principal: defaults.principalRemark,
         },
-        signatures: { teacher: "", principal: "", stamp: "" },
+        signatures: { teacher: "", principal: defaults.principalSignature, stamp: "" },
         grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
         generated: { date: new Date().toLocaleDateString("en-GB") },
     };
+    data.student.photoUrl = reportCardRenderService_1.DEFAULT_STUDENT_AVATAR;
+    return data;
 }
 /**
  * POST /api/report-templates/create-default - one-click DEFAULT template.
@@ -572,9 +638,19 @@ router.put("/report-templates/:id/editor", auth_1.authMiddleware, (0, auth_1.pri
         const tenantId = requireTenant(req);
         const htmlTemplate = req.body.htmlTemplate === undefined ? undefined : String(req.body.htmlTemplate);
         const cssTemplate = req.body.cssTemplate === undefined ? undefined : String(req.body.cssTemplate);
-        if (htmlTemplate === undefined && cssTemplate === undefined)
+        const rawDefaults = req.body.reportCardDefaults;
+        let reportCardDefaults;
+        if (rawDefaults !== undefined) {
+            if (!isReportCardDefaults(rawDefaults)) {
+                return res.status(400).json({ error: "Invalid report-card defaults" });
+            }
+            reportCardDefaults = rawDefaults;
+        }
+        if (htmlTemplate === undefined &&
+            cssTemplate === undefined &&
+            reportCardDefaults === undefined)
             return res.status(400).json({ error: "Nothing to save" });
-        const saved = await defaultReportTemplateService_1.defaultReportTemplateService.saveEdits(getString(req.params.id), tenantId, { htmlTemplate, cssTemplate });
+        const saved = await defaultReportTemplateService_1.defaultReportTemplateService.saveEdits(getString(req.params.id), tenantId, { htmlTemplate, cssTemplate, reportCardDefaults });
         res.json(saved);
     }
     catch (err) {
@@ -620,6 +696,32 @@ router.get("/report-template-assignments", auth_1.authMiddleware, (0, auth_1.pri
         handleError(res, err, "Failed to load assignments");
     }
 });
+router.put("/report-template-assignments/:id", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const user = requireAuth(req);
+        const { classIds, academicSessionId, term, assignmentType } = req.body || {};
+        if (!Array.isArray(classIds) || classIds.length === 0)
+            return res.status(400).json({ error: "Select at least one class" });
+        if (!academicSessionId)
+            return res.status(400).json({ error: "Academic session is required" });
+        const type = assignmentType === "SPECIFIC_TERM" ? "SPECIFIC_TERM" : "ALL_TERMS";
+        if (type === "SPECIFIC_TERM" && !term)
+            return res
+                .status(400)
+                .json({ error: "Term is required for specific-term assignments" });
+        const assignment = await reportTemplateService_1.reportTemplateService.updateAssignment(getString(req.params.id), {
+            classIds: classIds.map(String),
+            academicSessionId: String(academicSessionId),
+            term: term ? String(term) : undefined,
+            assignmentType: type,
+            assignedBy: user.id,
+        });
+        res.json(assignment);
+    }
+    catch (err) {
+        handleError(res, err, "Assignment update failed");
+    }
+});
 /** GET /api/report-templates/class/:classId?academicSessionId=&term= — resolve active template. */
 router.get("/report-templates/class/:classId", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
@@ -648,6 +750,95 @@ router.get("/report-templates/class/:classId", auth_1.authMiddleware, (0, auth_1
     }
 });
 // ============================ Report card endpoints ============================
+/** GET /api/report-cards/student/:studentId/details — per-student, per-term details. */
+router.get("/report-cards/student/:studentId/details", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const tenantId = requireTenant();
+        const studentId = getString(req.params.studentId);
+        const academicSessionId = String(req.query.academicSessionId || "");
+        const term = String(req.query.term || "");
+        if (!academicSessionId || !term)
+            return res
+                .status(400)
+                .json({ error: "academicSessionId and term are required" });
+        const student = await prisma_1.default.student.findFirst({
+            where: { id: studentId, schoolId: tenantId },
+            select: { id: true },
+        });
+        if (!student)
+            return res.status(404).json({ error: "Student not found" });
+        const details = await prisma_1.default.studentReportCardDetail.findUnique({
+            where: {
+                studentId_academicSessionId_term: {
+                    studentId,
+                    academicSessionId,
+                    term,
+                },
+            },
+        });
+        res.json({ details });
+    }
+    catch (err) {
+        handleError(res, err, "Failed to load student report details");
+    }
+});
+/** PUT /api/report-cards/student/:studentId/details — save per-student details. */
+router.put("/report-cards/student/:studentId/details", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
+    try {
+        const tenantId = requireTenant();
+        const studentId = getString(req.params.studentId);
+        const { academicSessionId, term, details } = req.body || {};
+        if (typeof academicSessionId !== "string" ||
+            typeof term !== "string" ||
+            !academicSessionId ||
+            !term ||
+            !isStudentReportCardDetailInput(details))
+            return res.status(400).json({ error: "Invalid report-card details" });
+        const [student, academicYear] = await Promise.all([
+            prisma_1.default.student.findFirst({
+                where: { id: studentId, schoolId: tenantId },
+                select: { id: true },
+            }),
+            prisma_1.default.academicYear.findFirst({
+                where: { id: academicSessionId, schoolId: tenantId },
+                select: { id: true },
+            }),
+        ]);
+        if (!student)
+            return res.status(404).json({ error: "Student not found" });
+        if (!academicYear)
+            return res.status(404).json({ error: "Academic session not found" });
+        const detailValues = {
+            formTeacherName: details.formTeacherName,
+            teacherRemark: details.teacherRemark,
+            principalName: details.principalName,
+            principalRemark: details.principalRemark,
+            principalSignature: details.principalSignature,
+            nextTermBegins: details.nextTermBegins,
+        };
+        const saved = await prisma_1.default.studentReportCardDetail.upsert({
+            where: {
+                studentId_academicSessionId_term: {
+                    studentId,
+                    academicSessionId,
+                    term,
+                },
+            },
+            create: {
+                schoolId: tenantId,
+                studentId,
+                academicSessionId,
+                term,
+                ...detailValues,
+            },
+            update: detailValues,
+        });
+        res.json({ details: saved });
+    }
+    catch (err) {
+        handleError(res, err, "Failed to save student report details");
+    }
+});
 /** GET /api/report-cards/student/:studentId/preview — bound HTML preview (no PDF). */
 router.get("/report-cards/student/:studentId/preview", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
@@ -672,7 +863,7 @@ router.get("/report-cards/student/:studentId/preview", auth_1.authMiddleware, (0
             studentId,
             academicSessionId,
             term,
-        });
+        }, (0, reportCardRenderService_1.parseReportCardDefaults)(template.reportCardDefaults));
         const html = (0, reportCardRenderService_1.renderTemplateHtml)(template, data);
         res.json({
             html,
@@ -841,6 +1032,7 @@ router.post("/report-cards/class/:classId/generate", auth_1.authMiddleware, (0, 
 /** GET /api/report-cards/class/:classId/download-all — ZIP of the class's PDFs. */
 router.get("/report-cards/class/:classId/download-all", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
+        const user = requireAuth(req);
         const tenantId = requireTenant();
         const classId = getString(req.params.classId);
         const academicSessionId = String(req.query.academicSessionId || "");
@@ -863,13 +1055,21 @@ router.get("/report-cards/class/:classId/download-all", auth_1.authMiddleware, (
             return res
                 .status(404)
                 .json({ error: "No generated report cards for this class/term yet" });
+        const currentCards = [];
+        const BATCH = 5;
+        for (let i = 0; i < cards.length; i += BATCH) {
+            const refreshed = await Promise.all(cards
+                .slice(i, i + BATCH)
+                .map((card) => refreshReportCardForCurrentTemplate(card, tenantId, user.id)));
+            currentCards.push(...refreshed);
+        }
         const archiverMod = await Promise.resolve().then(() => __importStar(require("archiver")));
         const archiverFn = archiverMod.default || archiverMod;
         const archive = archiverFn("zip", { zlib: { level: 9 } });
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Disposition", `attachment; filename="report-cards-${term}.zip"`);
         archive.pipe(res);
-        for (const c of cards) {
+        for (const c of currentCards) {
             if (!c.generatedFileUrl)
                 continue;
             try {
@@ -892,6 +1092,7 @@ router.get("/report-cards/class/:classId/download-all", auth_1.authMiddleware, (
 /** GET /api/report-cards/student/:studentId/file — stream a stored PDF (school-scoped). */
 router.get("/report-cards/student/:studentId/file", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
+        const user = requireAuth(req);
         const tenantId = requireTenant();
         const studentId = getString(req.params.studentId);
         const academicSessionId = String(req.query.academicSessionId || "");
@@ -905,10 +1106,13 @@ router.get("/report-cards/student/:studentId/file", auth_1.authMiddleware, (0, a
                 generationStatus: "DONE",
             },
         });
-        if (!card?.generatedFileUrl)
+        if (!card)
+            return res.status(404).json({ error: "No generated report card" });
+        const currentCard = await refreshReportCardForCurrentTemplate(card, tenantId, user.id);
+        if (!currentCard.generatedFileUrl)
             return res.status(404).json({ error: "No generated report card" });
         try {
-            const { buffer } = await (0, cloudinaryStorage_1.resolveStoredFile)(card.generatedFileUrl);
+            const { buffer } = await (0, cloudinaryStorage_1.resolveStoredFile)(currentCard.generatedFileUrl);
             res.setHeader("Content-Type", "application/pdf");
             res.setHeader("Content-Disposition", `inline; filename="report-card.pdf"`);
             res.end(buffer);
