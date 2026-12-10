@@ -232,6 +232,10 @@ export async function buildTemplateData(opts: {
   const totalScore = rows.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
   const subjectCount = rows.length;
   const average = subjectCount > 0 ? totalScore / subjectCount : 0;
+  const automaticRemarks =
+    subjectCount > 0
+      ? automaticPerformanceRemarks(average, classScales)
+      : { teacher: "", principal: "" };
 
   // Class position + size: rank students in the same arm by total score.
   let position = "—";
@@ -368,12 +372,18 @@ export async function buildTemplateData(opts: {
           student.arm?.teacher?.name ||
           defaults.formTeacherName,
       ),
-      teacher: esc(reportCardDetails?.teacherRemark || defaults.teacherRemark),
+      teacher: esc(
+        reportCardDetails?.teacherRemark ||
+          defaults.teacherRemark ||
+          automaticRemarks.teacher,
+      ),
       principalName: esc(
         reportCardDetails?.principalName || defaults.principalName,
       ),
       principal: esc(
-        reportCardDetails?.principalRemark || defaults.principalRemark,
+        reportCardDetails?.principalRemark ||
+          defaults.principalRemark ||
+          automaticRemarks.principal,
       ),
     },
     signatures: {
@@ -399,6 +409,59 @@ function gradeRemark(total: number): string {
   if (total >= 50) return "Good";
   if (total >= 45) return "Fair";
   return "Needs improvement";
+}
+
+export function automaticPerformanceRemarks(
+  average: number,
+  scales: { minScore: number; maxScore: number }[],
+): { teacher: string; principal: string } {
+  const scaleIndex = scales.findIndex(
+    (scale) => average >= scale.minScore && average <= scale.maxScore,
+  );
+  const position =
+    scaleIndex >= 0 && scales.length > 0
+      ? scaleIndex / scales.length
+      : null;
+  const band =
+    position === null
+      ? average >= 75
+        ? "excellent"
+        : average >= 65
+          ? "good"
+          : average >= 50
+            ? "satisfactory"
+            : "support"
+      : position < 0.25
+        ? "excellent"
+        : position < 0.5
+          ? "good"
+          : position < 0.75
+            ? "satisfactory"
+            : "support";
+  const score = `${average.toFixed(1)}%`;
+
+  switch (band) {
+    case "excellent":
+      return {
+        teacher: `Excellent achievement this term with an average of ${score}. Keep up the consistent effort.`,
+        principal: `An excellent result this term (average: ${score}). Maintain this high standard.`,
+      };
+    case "good":
+      return {
+        teacher: `Good progress this term with an average of ${score}. Keep building on this effort.`,
+        principal: `A good result this term (average: ${score}). Continue striving for improvement.`,
+      };
+    case "satisfactory":
+      return {
+        teacher: `Satisfactory progress with an average of ${score}. More regular practice will support improvement.`,
+        principal: `A satisfactory result (average: ${score}). Greater consistency is encouraged next term.`,
+      };
+    default:
+      return {
+        teacher: `An average of ${score} shows more regular study and support are needed. Keep working steadily.`,
+        principal: `Further improvement is needed (average: ${score}). A consistent study plan is recommended.`,
+      };
+  }
 }
 
 /** Grade letter via the school's grading scales (same logic as resultService.computeGrade). */

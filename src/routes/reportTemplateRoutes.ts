@@ -26,6 +26,7 @@ import { documentToPageImages } from "../services/pdfUtils";
 import { PDFDocument } from "pdf-lib";
 import {
   buildTemplateData,
+  automaticPerformanceRemarks,
   DEFAULT_STUDENT_AVATAR,
   parseReportCardDefaults,
   renderTemplateHtml,
@@ -674,6 +675,7 @@ router.get(
 /** Lightweight sample data (no DB writes, no student PII). */
 function sampleData(defaults: ReportCardDefaults): any {
   const esc = (s: string) => s;
+  const sampleRemarks = automaticPerformanceRemarks(81.3, []);
   const data = {
     school: {
       name: esc("Sample International School"),
@@ -774,9 +776,9 @@ function sampleData(defaults: ReportCardDefaults): any {
     },
     remarks: {
       teacherName: defaults.formTeacherName,
-      teacher: defaults.teacherRemark,
+      teacher: defaults.teacherRemark || sampleRemarks.teacher,
       principalName: defaults.principalName,
-      principal: defaults.principalRemark,
+      principal: defaults.principalRemark || sampleRemarks.principal,
     },
     signatures: { teacher: "", principal: defaults.principalSignature, stamp: "" },
     grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },
