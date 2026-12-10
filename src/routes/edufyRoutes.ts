@@ -10,6 +10,9 @@ import { getTokenPrice } from "../services/platformSettingsService";
 import { logAiUsage, estimateCostUsd } from "../services/aiUsageService";
 import { extractResultSheet } from "../services/aiService";
 import { subjectService } from "../services/subjectService";
+import { planEdufyAction, edufyActionSchema, type EdufyAction } from "../services/edufyActionPlanner";
+import { executeEdufyAction, previewEdufyAction } from "../services/edufyActionExecutor";
+import { runWithTenant } from "../utils/tenantContext";
 
 const router = Router();
 router.use(authMiddleware);
@@ -178,6 +181,57 @@ function normalizeName(value: string) {
   return value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
 
+type EdufyUsage = {
+  model: string;
+  generationId?: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  costUsdEstimated: boolean;
+};
+
+function shouldPlanAppAction(message: string, history: { role: string; content: string }[]) {
+  const value = message.toLocaleLowerCase();
+  const actionVerb = /\b(register|create|add|assign|save|enter|update|edit|delete|remove|publish|promote|apply|set|change)\b/.test(value);
+  const followUp = /\b(go ahead|proceed|do it|make it happen|register them|save them|apply it|carry it out)\b/.test(value);
+  if (!actionVerb && !followUp) return false;
+  if (/\b(how do i|how can i|can you explain|show me how|what does it mean)\b/.test(value)) return false;
+  if (actionVerb) return true;
+  return history.some((item) =>
+    item.role === "user" &&
+    /\b(subjects?|classes|students?|teachers?|staff|results?|marks?)\b/i.test(item.content),
+  );
+}
+
+function actionPrivilege(action: EdufyAction) {
+  switch (action.type) {
+    case "REGISTER_SUBJECTS": return ["subjects"];
+    case "CREATE_CLASSES": return ["classes"];
+    case "REGISTER_STUDENTS": return ["students"];
+    case "REGISTER_TEACHERS": return ["teachers", "staff"];
+    case "SET_TIMETABLE": return ["timetable"];
+    case "SAVE_RESULTS": return ["results"];
+  }
+}
+
+function canManageAction(user: NonNullable<AuthRequest["user"]>, action: EdufyAction) {
+  const roles = [user.role, ...(user.roles || [])].map((role) => role.toUpperCase());
+  if (roles.includes("ADMIN") || roles.includes("PRINCIPAL")) return true;
+  const privileges = user.privileges || [];
+  return actionPrivilege(action).some((privilege) => privileges.includes(privilege));
+}
+
+function actionName(action: EdufyAction) {
+  switch (action.type) {
+    case "REGISTER_SUBJECTS": return "Subject registration";
+    case "CREATE_CLASSES": return "Class creation";
+    case "REGISTER_STUDENTS": return "Student registration";
+    case "REGISTER_TEACHERS": return "Teacher registration";
+    case "SET_TIMETABLE": return "Timetable replacement";
+    case "SAVE_RESULTS": return "Result entry";
+  }
+}
+
 router.get("/conversations", async (req: AuthRequest, res: Response) => {
   const conversations = await prisma.aiConversation.findMany({
     where: { schoolId: req.user!.schoolId, userId: req.user!.id },
@@ -202,8 +256,6 @@ router.get("/conversations/:id/messages", async (req: AuthRequest, res: Response
 
 router.post(
   "/conversations/:id/actions/:actionId/confirm",
-  authMiddleware,
-  privilegeGuard("subjects"),
   async (req: AuthRequest, res: Response) => {
     const conversationId = String(req.params.id);
     const actionId = String(req.params.actionId);
@@ -215,7 +267,82 @@ router.post(
     const actionMessage = await prisma.aiConversationMessage.findFirst({
       where: { id: actionId, conversationId, role: "assistant" },
     });
-    const task = actionMessage?.task as {
+    if (!actionMessage) return res.status(404).json({ error: "Subject import action not found." });
+    const taskData = actionMessage.task as Record<string, unknown> | null;
+
+    if (taskData?.kind === "APP_ACTION") {
+      if (actionMessage.status !== "PENDING_CONFIRMATION" || taskData.status !== "PENDING_CONFIRMATION")
+        return res.status(409).json({ error: "This action is no longer awaiting confirmation." });
+      const parsedAction = edufyActionSchema.safeParse(taskData.action);
+      if (!parsedAction.success)
+        return res.status(409).json({ error: "This action proposal is invalid. Ask Edufy to prepare it again." });
+      if (!canManageAction(req.user!, parsedAction.data))
+        return res.status(403).json({ error: `Your account does not have permission for ${actionName(parsedAction.data).toLocaleLowerCase()}.` });
+
+      const claimed = await prisma.aiConversationMessage.updateMany({
+        where: { id: actionId, conversationId, status: "PENDING_CONFIRMATION" },
+        data: { status: "PROCESSING" },
+      });
+      if (claimed.count !== 1)
+        return res.status(409).json({ error: "This action has already been submitted." });
+
+      const pendingTask = {
+        kind: "APP_ACTION",
+        intent: "APP_ACTION",
+        actionType: parsedAction.data.type,
+        actionName: actionName(parsedAction.data),
+        action: parsedAction.data,
+        preview: Array.isArray(taskData.preview)
+          ? taskData.preview.filter((item): item is string => typeof item === "string")
+          : [],
+        canConfirm: taskData.canConfirm === true,
+        ...(typeof taskData.note === "string" ? { note: taskData.note } : {}),
+      };
+      try {
+        const result = await executeEdufyAction(req.user!.schoolId, parsedAction.data);
+        const completed = {
+          ...pendingTask,
+          status: "COMPLETED",
+          note: parsedAction.data.type === "REGISTER_TEACHERS"
+            ? "Teacher login accounts were created. Each teacher must use the password-reset process to set their own password."
+            : "The confirmed action was applied.",
+          actionResult: {
+            summary: result.summary,
+            succeeded: result.succeeded,
+            skipped: result.skipped,
+            errors: result.errors,
+          },
+        };
+        const reply = result.errors.length
+          ? `${result.summary}\n\nSome items need attention:\n${result.errors.map((error) => `• ${error}`).join("\n")}`
+          : result.summary;
+        await prisma.aiConversationMessage.update({
+          where: { id: actionId },
+          data: { content: reply, task: completed, status: "SUCCESS" },
+        });
+        await prisma.aiConversation.update({
+          where: { id: conversationId },
+          data: { updatedAt: new Date() },
+        });
+        return res.json({ conversationId, reply, task: completed });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "The action could not be completed.";
+        const failed = { ...pendingTask, status: "FAILED", note: reason };
+        const reply = `The action was not completed: ${reason}`;
+        await prisma.aiConversationMessage.update({
+          where: { id: actionId },
+          data: {
+            content: reply,
+            task: failed,
+            status: "FAILED",
+          },
+        });
+        console.error("Edufy app action failed:", error);
+        return res.status(422).json({ error: reason, reply, task: failed });
+      }
+    }
+
+    const task = taskData as {
       kind?: string;
       status?: string;
       allocations?: {
@@ -225,6 +352,9 @@ router.post(
     } | null;
     if (!actionMessage || task?.kind !== "SUBJECT_IMPORT")
       return res.status(404).json({ error: "Subject import action not found." });
+    const roles = [req.user!.role, ...(req.user!.roles || [])].map((role) => role.toUpperCase());
+    if (!roles.includes("ADMIN") && !roles.includes("PRINCIPAL") && !(req.user!.privileges || []).includes("subjects"))
+      return res.status(403).json({ error: "Your account does not have permission to manage subjects." });
     if (actionMessage.status !== "PENDING_CONFIRMATION" || task.status !== "PENDING_CONFIRMATION")
       return res.status(409).json({ error: "This action is no longer awaiting confirmation." });
 
@@ -367,14 +497,7 @@ router.post(
     const files = (req as Request & { files?: Express.Multer.File[] }).files || [];
     const intent = detectIntent(parsed.data.message);
     let gate: Awaited<ReturnType<typeof gateTokens>> | null = null;
-    let usage: {
-      model: string;
-      generationId?: string;
-      inputTokens: number;
-      outputTokens: number;
-      costUsd: number;
-      costUsdEstimated: boolean;
-    } | null = null;
+    let usage: EdufyUsage | null = null;
     let conversation = parsed.data.conversationId
       ? await prisma.aiConversation.findFirst({
           where: { id: parsed.data.conversationId, schoolId, userId },
@@ -403,7 +526,94 @@ router.post(
       let actionPending = false;
       const image = files.find((file) => file.mimetype.startsWith("image/"));
 
-      if (intent === "SUBJECT_IMPORT" && !image) {
+      if (shouldPlanAppAction(parsed.data.message, conversationHistory)) {
+        let extractedDocumentText: string | undefined;
+        const usageParts: EdufyUsage[] = [];
+        if (image) {
+          const extracted = await callOpenRouter(
+            [
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: "Transcribe the visible information accurately, preserving names, numbers, dates and table rows. Do not infer missing values. Mark unclear text as [unclear].",
+                  },
+                  {
+                    type: "image_url",
+                    image_url: { url: `data:${image.mimetype};base64,${image.buffer.toString("base64")}` },
+                  },
+                ],
+              },
+            ],
+            {
+              temperature: 0,
+              maxTokens: 3000,
+              model: process.env.OPENROUTER_VISION_MODEL || OPENROUTER_MODEL,
+              jsonMode: false,
+            },
+          );
+          extractedDocumentText = extracted.text.trim();
+          if (!extractedDocumentText)
+            throw Object.assign(new Error("Edufy could not read the uploaded image. Try a clearer image."), { status: 422 });
+          const inputTokens = extracted.usage?.prompt_tokens || 0;
+          const outputTokens = extracted.usage?.completion_tokens || 0;
+          const reportedCost = extracted.usage?.cost;
+          usageParts.push({
+            model: extracted.model,
+            generationId: extracted.id,
+            inputTokens,
+            outputTokens,
+            costUsd: typeof reportedCost === "number"
+              ? reportedCost
+              : estimateCostUsd(extracted.model, inputTokens, outputTokens),
+            costUsdEstimated: typeof reportedCost !== "number",
+          });
+        }
+
+        const planned = await planEdufyAction(
+          conversationHistory,
+          parsed.data.message,
+          extractedDocumentText,
+        );
+        usageParts.push(planned.usage);
+        usage = {
+          model: planned.usage.model,
+          generationId: planned.usage.generationId,
+          inputTokens: usageParts.reduce((total, item) => total + item.inputTokens, 0),
+          outputTokens: usageParts.reduce((total, item) => total + item.outputTokens, 0),
+          costUsd: usageParts.reduce((total, item) => total + item.costUsd, 0),
+          costUsdEstimated: usageParts.some((item) => item.costUsdEstimated),
+        };
+
+        if (!planned.action) {
+          reply = planned.reply;
+          task = { intent: "APP_ACTION", status: "ANSWERED" };
+        } else {
+          const canConfirm = canManageAction(req.user!, planned.action);
+          task = {
+            kind: "APP_ACTION",
+            intent: "APP_ACTION",
+            status: "PENDING_CONFIRMATION",
+            actionType: planned.action.type,
+            actionName: actionName(planned.action),
+            action: planned.action,
+            preview: previewEdufyAction(planned.action),
+            canConfirm,
+            note: planned.action.type === "SAVE_RESULTS"
+              ? "Review every mark carefully. Existing results for the same student, subject, term, and year will be updated."
+              : planned.action.type === "SET_TIMETABLE"
+                ? "This replaces the entire timetable for the selected arm. Nothing changes until you confirm."
+              : planned.action.type === "REGISTER_TEACHERS"
+                ? "Teacher login accounts will be created. Each teacher must use the password-reset process to set their own password."
+                : "Nothing has been changed. Confirm below to apply this action.",
+          };
+          actionPending = true;
+          reply = canConfirm
+            ? "I prepared this action for your review. Nothing has been changed yet."
+            : "I prepared this action for review, but your account does not have permission to apply it.";
+        }
+      } else if (intent === "SUBJECT_IMPORT" && !image) {
         let allocations = allocationsFromHistory(conversationHistory);
         if (!allocations && conversationHistory.length) {
           const planned = await planAllocationsFromConversation(conversationHistory);
@@ -539,7 +749,7 @@ router.post(
             {
               role: "system",
               content:
-                "You are Ask Edufy AI, an authenticated SmartEdufy school assistant. Answer in natural language, not JSON. Use concise, accurate, professional answers, readable headings and Markdown tables when they help. Never invent school records or statistics, and never claim an operation is complete unless the application confirms it. Ask for clarification when school records cannot be matched confidently.",
+                "You are Ask Edufy AI, an authenticated SmartEdufy school assistant. Answer in natural language, not JSON. Use concise, accurate, professional answers, readable headings and Markdown tables when they help. Never invent school records or statistics, and never claim an operation is complete unless the application confirms it. Edufy can prepare confirmation previews for registering subjects, creating classes, registering students or teachers, setting timetables, and saving marks. Every change requires the user to review and confirm it; do not claim direct access or promise unsupported actions. Ask for clarification when school records cannot be matched confidently.",
             },
             ...conversationHistory.slice(-30).map((message) => ({
               role: message.role === "assistant" ? ("assistant" as const) : ("user" as const),
@@ -609,6 +819,8 @@ router.post(
           ? "RESULT_SCAN"
           : task.intent === "DOCUMENT_EXTRACTION"
             ? "IMAGE_DATA_EXTRACTION"
+            : task.intent === "APP_ACTION"
+              ? "APP_ACTION_PLAN"
             : task.intent === "SUBJECT_IMPORT"
               ? "SUBJECT_IMPORT_PLAN"
             : "ASK_EDUFY_CHAT",

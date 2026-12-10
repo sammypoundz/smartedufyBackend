@@ -1,5 +1,6 @@
 import prisma from '../config/db';
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { getCurrentTenantId } from '../utils/tenantContext';
 
 export const teacherService = {
@@ -148,56 +149,52 @@ export const teacherService = {
     const tenantId = getCurrentTenantId();
     if (!tenantId) throw new Error('Tenant context missing');
 
-    console.log('🔍 Creating new teacher with data:', data);
+    return prisma.$transaction(async (tx) => {
+      let userId = data.userId;
+      if (!userId) {
+        const tempPassword = randomBytes(32).toString('hex');
+        const hashedPassword = await bcrypt.hash(tempPassword, 10);
+        const user = await tx.user.create({
+          data: {
+            name: data.name,
+            email: data.email,
+            password: hashedPassword,
+            role: 'TEACHER',
+            isActive: true,
+            schoolId: tenantId,
+          },
+        });
+        userId = user.id;
+      }
 
-    let userId = data.userId;
-    if (!userId) {
-      const tempPassword = Math.random().toString(36).slice(-8);
-      const hashedPassword = await bcrypt.hash(tempPassword, 10);
-      const user = await prisma.user.create({
+      return tx.teacher.create({
         data: {
           name: data.name,
           email: data.email,
-          password: hashedPassword,
-          role: 'TEACHER',
-          isActive: true,
+          phone: data.phone || '',
+          userId,
           schoolId: tenantId,
         },
+        include: {
+          user: {
+            select: {
+              id: true,
+              email: true,
+              role: true,
+              isActive: true,
+            }
+          },
+          arms: {
+            where: { schoolId: tenantId },
+            include: { class: true },
+          },
+          subjectArms: {
+            where: { schoolId: tenantId },
+            include: { subject: true, arm: { include: { class: true } } },
+          },
+        },
       });
-      userId = user.id;
-      console.log('✅ Created new user for teacher:', userId);
-    }
-
-    const teacher = await prisma.teacher.create({
-      data: {
-        name: data.name,
-        email: data.email,
-        phone: data.phone || '',
-        userId,
-        schoolId: tenantId,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            email: true,
-            role: true,
-            isActive: true,
-          }
-        },
-        arms: {
-          where: { schoolId: tenantId },
-          include: { class: true },
-        },
-        subjectArms: {
-          where: { schoolId: tenantId },
-          include: { subject: true, arm: { include: { class: true } } },
-        },
-      },
     });
-
-    console.log('✅ Teacher created:', teacher.name);
-    return teacher;
   },
 
   /**
