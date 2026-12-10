@@ -616,8 +616,8 @@ router.delete(
   privilegeGuard("reports"),
   async (req: Request, res: Response) => {
     try {
-      requireTenant(req);
-      await reportTemplateService.delete(getString(req.params.id));
+      const tenantId = requireTenant(req);
+      await reportTemplateService.delete(getString(req.params.id), tenantId);
       res.json({ success: true });
     } catch (err: any) {
       handleError(res, err, "Delete failed");
