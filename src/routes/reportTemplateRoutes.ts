@@ -95,6 +95,18 @@ const templateUpload = multer({
   },
 });
 
+const signatureUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = ["image/png", "image/jpeg", "image/webp"].includes(
+      file.mimetype,
+    );
+    if (ok) cb(null, true);
+    else cb(new Error("Only PNG, JPG or WEBP signature images are allowed."));
+  },
+});
+
 // ---------------------------------------------------------------- helpers
 
 function requireAuth(req: Request) {
@@ -289,6 +301,30 @@ router.post(
       res.status(201).json({ ...template, originalPages: pages });
     } catch (err: any) {
       handleError(res, err, "Upload failed");
+    }
+  },
+);
+
+/** POST /api/report-templates/signature-upload — Upload a school signature image. */
+router.post(
+  "/report-templates/signature-upload",
+  authMiddleware,
+  privilegeGuard("reports"),
+  signatureUpload.single("file"),
+  async (req: Request, res: Response) => {
+    try {
+      const tenantId = requireTenant(req);
+      const file = (req as any).file;
+      if (!file)
+        return res.status(400).json({ error: "No signature image uploaded." });
+
+      const stored = await uploadBuffer(file.buffer, {
+        folder: `report-signatures/${tenantId}`,
+        resourceType: "image",
+      });
+      res.json({ url: stored.url });
+    } catch (err: any) {
+      handleError(res, err, "Failed to upload principal signature");
     }
   },
 );

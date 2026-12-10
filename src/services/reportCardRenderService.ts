@@ -118,6 +118,14 @@ const esc = (v: unknown) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+function renderPrincipalSignature(value: unknown, insideTag: boolean): string {
+  const signature = String(value ?? "");
+  if (insideTag) return esc(signature);
+  if (!/^https:\/\/res\.cloudinary\.com\/[^\s"'<>]+$/i.test(signature))
+    return esc(signature);
+  return `<img src="${esc(signature)}" alt="Principal signature" />`;
+}
+
 /** Gather everything the template placeholders can bind to — from existing models only. */
 export async function buildTemplateData(opts: {
   studentId: string;
@@ -370,9 +378,8 @@ export async function buildTemplateData(opts: {
     },
     signatures: {
       teacher: "",
-      principal: esc(
+      principal:
         reportCardDetails?.principalSignature || defaults.principalSignature,
-      ),
       stamp: "",
     },
     grade: { details: gradeDetails },
@@ -427,7 +434,7 @@ async function gradeFor(
 
 /** Fill simple {{placeholders}} (everything except the dynamic-rows tokens). */
 function bindSimple(html: string, data: ReportTemplateData): string {
-  return html.replace(/\{\{([^}]+)\}\}/g, (match, key: string) => {
+  return html.replace(/\{\{([^}]+)\}\}/g, (match, key: string, offset: number) => {
     const k = key.trim();
     // Preserve tokens handled elsewhere:
     //  - results.rows       → the dynamic <tbody> marker (bindRows)
@@ -440,6 +447,10 @@ function bindSimple(html: string, data: ReportTemplateData): string {
     const parts = k.split(".");
     let cur: any = data;
     for (const p of parts) cur = cur?.[p];
+    if (k === "signatures.principal") {
+      const prefix = html.slice(0, offset);
+      return renderPrincipalSignature(cur, prefix.lastIndexOf("<") > prefix.lastIndexOf(">"));
+    }
     return cur === undefined || cur === null ? "" : String(cur);
   });
 }
