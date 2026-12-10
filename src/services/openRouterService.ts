@@ -16,6 +16,7 @@ interface OpenRouterResponse {
   id?: string;
   model?: string;
   choices?: {
+    finish_reason?: string | null;
     message?: {
       content?: string | { text?: string }[] | null;
     };
@@ -100,6 +101,7 @@ export async function callOpenRouter(
     text,
     id: data.id,
     model: data.model || options.model || OPENROUTER_MODEL,
+    finishReason: data.choices?.[0]?.finish_reason || undefined,
     usage: data.usage || {},
   };
 }
