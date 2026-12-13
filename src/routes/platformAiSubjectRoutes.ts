@@ -17,7 +17,7 @@ import {
 import {
   resolveSubjectsFromImage,
   resolveSubjectsFromPrompt,
-  buildAssignmentPlan,
+  buildAssignmentPlanFromLabels,
   executeAssignment,
 } from "../services/aiSubjectAssignmentService";
 
@@ -55,8 +55,9 @@ const upload = multer({
   },
 });
 
-// ---------- Step 1: resolve subjects from image OR prompt ----------
-// POST /resolve  (multipart: schoolId, armIds, file?, prompt?)
+// ---------- Step 1: resolve subjects + target classes from image OR prompt ----------
+// POST /resolve  (multipart: schoolId, file?, prompt?)
+// Only schoolId is required — classes/arms are derived from the input itself.
 router.post(
   "/resolve",
   ...auth,
@@ -64,11 +65,9 @@ router.post(
   asyncRoute(async (req: PlatformAuthRequest, res: Response) => {
     const schema = z.object({
       schoolId: z.string().min(1),
-      armIds: z.string().min(1), // JSON array string
       prompt: z.string().optional(),
     });
-    const { schoolId, armIds: armIdsRaw, prompt } = schema.parse(req.body);
-    const armIds: string[] = JSON.parse(armIdsRaw);
+    const { schoolId, prompt } = schema.parse(req.body);
     const file = (req as any).file;
 
     const school = await prisma.school.findUnique({
@@ -76,23 +75,20 @@ router.post(
       select: { id: true },
     });
     if (!school) return res.status(404).json({ error: "School not found" });
-    if (armIds.length === 0)
-      return res.status(400).json({ error: "Select at least one class arm" });
 
-    let subjects;
+    // Fuzzy-match class labels ("JSS1A", "Ss2 Science", "Primary 5") against
+    // the school's class/arm records — done in the service below.
+    let subjects: { name: string; confidence: "high" | "medium" | "low" }[] = [];
+    let classLabels: string[] = [];
     if (file) {
-      subjects = await resolveSubjectsFromImage(
-        schoolId,
-        file.buffer,
-        file.mimetype,
-      );
-    } else if (prompt && prompt.trim()) {
-      const r = await resolveSubjectsFromPrompt(prompt.trim());
-      subjects = r.subjects;
-    } else {
-      return res
-        .status(400)
-        .json({ error: "Upload an image or type a prompt" });
+      const img = await resolveSubjectsFromImage(schoolId, file.buffer, file.mimetype);
+      subjects = img.subjects;
+      classLabels = img.classLabels ?? [];
+    }
+    if (prompt && prompt.trim()) {
+      const p = await resolveSubjectsFromPrompt(prompt.trim());
+      subjects = [...subjects, ...p.subjects];
+      classLabels = [...classLabels, ...p.classLabels];
     }
     if (subjects.length === 0) {
       return res
@@ -100,7 +96,7 @@ router.post(
         .json({ error: "No subjects could be resolved from the input." });
     }
 
-    const plan = await buildAssignmentPlan(schoolId, subjects, armIds);
+    const plan = await buildAssignmentPlanFromLabels(schoolId, subjects, classLabels);
     res.json(plan);
   }),
 );

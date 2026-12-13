@@ -18,6 +18,15 @@ export interface ExtractedStudentMark {
   confidence: "high" | "medium" | "low";
 }
 
+export interface SheetContext {
+  /** Subject the sheet is for, if the AI can determine it (header/heading). */
+  subject?: string | null;
+  /** Class / arm labels printed on the sheet, when present. */
+  classLabel?: string | null;
+  /** Term label (e.g. "First Term"), when present. */
+  term?: string | null;
+}
+
 const PROMPT = `You are an expert OCR assistant for school result entry sheets.
 The image is a photo or scan of a result/CA entry sheet (possibly handwritten, possibly photographed at an angle from a phone camera).
 
@@ -31,9 +40,11 @@ Rules:
 - Use "high" confidence when the handwriting/print is clear, "medium" when slightly unclear, "low" when guessing.
 - Do NOT invent students that are not on the sheet. Return an empty list if none.
 - admissionNumber may be present in an "Adm No" / "Reg No" column; null if absent.
+- If the sheet shows WHICH SUBJECT it is for (header, title, letterhead line like "Subject: Biology", or a marking-scheme heading), put it in "subject" (proper English name, null if absent).
+- If a CLASS / ARM label is visible (e.g. "JSS 1A", "SS2 Science", "Primary 5"), put it in "classLabel", otherwise null. Also extract the TERM ("First Term" etc.) when present.
 
 Respond with ONLY valid JSON matching exactly this schema (no markdown, no commentary):
-{"students":[{"name":string,"admissionNumber":string|null,"ca1":number|null,"ca2":number|null,"ca3":number|null,"exam":number|null,"total":number|null,"confidence":"high"|"medium"|"low"}]}`;
+{"subject":string|null,"classLabel":string|null,"term":string|null,"students":[{"name":string,"admissionNumber":string|null,"ca1":number|null,"ca2":number|null,"ca3":number|null,"exam":number|null,"total":number|null,"confidence":"high"|"medium"|"low"}]}`;
 
 const RETRY_PROMPT = `${PROMPT}
 
@@ -71,10 +82,17 @@ interface VisionUsage {
   cost?: number;
 }
 
+interface VisionResult {
+  students: any[];
+  context: SheetContext;
+  usage: VisionUsage;
+  model: string;
+}
+
 async function callVision(
   prompt: string,
   dataUrls: string[],
-): Promise<{ students: any[]; usage: VisionUsage; model: string }> {
+): Promise<VisionResult> {
   const { text, model, usage } = await callOpenRouter(
     [
       {
@@ -111,6 +129,11 @@ async function callVision(
   }
   return {
     students: Array.isArray(parsed?.students) ? parsed.students : [],
+    context: {
+      subject: typeof parsed?.subject === "string" && parsed.subject.trim() ? parsed.subject.trim() : null,
+      classLabel: typeof parsed?.classLabel === "string" && parsed.classLabel.trim() ? parsed.classLabel.trim() : null,
+      term: typeof parsed?.term === "string" && parsed.term.trim() ? parsed.term.trim() : null,
+    },
     usage: (usage as any) || {},
     model,
   };
@@ -150,7 +173,7 @@ function usable(students: ExtractedStudentMark[]): boolean {
 export async function extractResultSheet(
   buffer: Buffer,
   mimeType: string,
-): Promise<ExtractedStudentMark[]> {
+): Promise<{ students: ExtractedStudentMark[]; context: SheetContext }> {
   // Build the image payload: PDFs get rasterised to page PNGs; camera photos
   // get EXIF-rotation + downscale + contrast normalisation + sharpening.
   let dataUrls: string[];
@@ -164,6 +187,7 @@ export async function extractResultSheet(
 
   let result = await callVision(PROMPT, dataUrls);
   let students = mapStudents(result.students);
+  let context = result.context;
 
   // Retry once with a stronger corrective prompt when the first pass found
   // too little (common with dark/tilted camera captures).
@@ -171,16 +195,17 @@ export async function extractResultSheet(
     try {
       const retry = await callVision(RETRY_PROMPT, dataUrls);
       const retryStudents = mapStudents(retry.students);
-      if (retryStudents.length > students.length) students = retryStudents;
+      if (retryStudents.length > students.length) {
+        students = retryStudents;
+        context = { ...context, ...Object.fromEntries(Object.entries(retry.context).filter(([, v]) => v)) };
+      }
       result = { ...result, usage: retry.usage, model: retry.model };
     } catch {
       // keep the first-pass result if the retry fails
     }
   }
 
-  // AI usage is logged by the route (it needs the school/tenant ids) — the
-  // caller receives just the structured rows.
-  return students;
+  return { students, context };
 }
 
 function clampNullable(v: any): number | null {

@@ -18,6 +18,11 @@ export interface ResolvedSubject {
   confidence: "high" | "medium" | "low";
 }
 
+export interface ImageResolveResult {
+  subjects: ResolvedSubject[];
+  classLabels: string[];
+}
+
 export interface AssignmentPlanItem {
   subjectName: string;
   matchedSubjectId: string | null; // existing Subject in this school
@@ -62,7 +67,7 @@ export async function resolveSubjectsFromImage(
   schoolId: string,
   buffer: Buffer,
   mimeType: string,
-): Promise<ResolvedSubject[]> {
+): Promise<ImageResolveResult> {
   const pages = await documentToPageImages(buffer, mimeType);
   const dataUrls = pages.map((p) => `data:${p.mimeType};base64,${p.base64}`);
   const { text, model, usage } = await callOpenRouter(
@@ -97,6 +102,11 @@ export async function resolveSubjectsFromImage(
         : "medium",
     }));
   dedupeInPlace(subjects);
+  const imgClassLabels: string[] = Array.isArray(parsed?.classLabels)
+    ? parsed.classLabels
+        .filter((c: any) => typeof c === "string" && c.trim())
+        .map((c: string) => c.trim())
+    : [];
 
   await logAiUsage({
     schoolId,
@@ -110,7 +120,7 @@ export async function resolveSubjectsFromImage(
     tokensCharged: Math.max(1, subjects.length),
   }).catch(() => {});
 
-  return subjects;
+  return { subjects, classLabels: imgClassLabels };
 }
 
 export async function resolveSubjectsFromPrompt(prompt: string): Promise<{
@@ -168,27 +178,76 @@ function dedupeInPlace(list: ResolvedSubject[]) {
 }
 
 // ---------- Validation & assignment plan ----------
-/** Build an assignment plan: match each resolved subject against the school's
- *  existing Subject records (case/punctuation-insensitive). Subjects that do
- *  not exist yet are marked willCreate — they are only registered after the
- *  administrator confirms. */
-export async function buildAssignmentPlan(
+/** Normalise a class label for fuzzy matching: lowercase, letters+digits only. */
+function normalizeClass(label: string): string {
+  return label.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** Build an assignment plan WITHOUT manual arm selection: the AI-extracted
+ *  class labels (from the prompt or the image) are fuzzy-matched against the
+ *  school's actual class/arm records. A label like "SS1 Science" matches the
+ *  class "SS 1" with an arm labelled "Science"; "JSS1A" matches class
+ *  "JSS 1" arm "A". Subjects with no resolvable arms come back with an
+ *  empty armIds list and are reported in unmatchedClassLabels. */
+export async function buildAssignmentPlanFromLabels(
   schoolId: string,
   subjects: ResolvedSubject[],
-  armIds: string[],
-): Promise<PlanResult> {
-  const [existingSubjects, arms] = await Promise.all([
+  classLabels: string[],
+): Promise<PlanResult & { unmatchedClassLabels: string[] }> {
+  const [existingSubjects, classes, arms] = await Promise.all([
     prisma.subject.findMany({
       where: { schoolId },
       select: { id: true, name: true },
     }),
+    prisma.class.findMany({
+      where: { schoolId },
+      select: { id: true, name: true },
+    }),
     prisma.arm.findMany({
-      where: { schoolId, id: { in: armIds } },
-      select: { id: true, letter: true, alias: true },
+      where: { schoolId },
+      select: { id: true, letter: true, alias: true, classId: true },
     }),
   ]);
   const byNorm = new Map(existingSubjects.map((s) => [normalize(s.name), s]));
-  const validArmIds = arms.map((a) => a.id);
+
+  // Resolve every AI-extracted label to concrete arm ids
+  const resolvedArmIds = new Set<string>();
+  const unmatched = new Set<string>();
+  for (const label of classLabels) {
+    const nl = normalizeClass(label);
+    if (!nl) continue;
+    // Try full-label match on class name, then arm alias/letter, then
+    // containment ("jss1science" contains "jss1" and "science").
+    const classHit =
+      classes.find((c) => normalizeClass(c.name) === nl) ??
+      classes.find((c) => nl.includes(normalizeClass(c.name)) && normalizeClass(c.name).length >= 2);
+    if (classHit) {
+      const classArms = arms.filter((a) => a.classId === classHit.id);
+      // Arm specified inside the label? ("ss1science" -> arm "Science")
+      const classNameNorm = normalizeClass(classHit.name);
+      const armPart = nl.replace(classNameNorm, "");
+      const armHit = classArms.find(
+        (a) =>
+          normalizeClass(a.alias || "") === armPart ||
+          normalizeClass(a.letter || "") === armPart ||
+          (armPart && normalizeClass(a.alias || "").includes(armPart) && armPart.length >= 3),
+      );
+      if (armHit) {
+        resolvedArmIds.add(armHit.id);
+      } else if (armPart && classArms.length > 0) {
+        // Label names an arm that doesn't exist — flag it.
+        unmatched.add(label);
+      } else {
+        // Whole class requested — all its arms.
+        classArms.forEach((a) => resolvedArmIds.add(a.id));
+      }
+      continue;
+    }
+    // Label might be just an arm alias (e.g. "Science") — match across classes?
+    // No: too ambiguous. Report it.
+    unmatched.add(label);
+  }
+  const armIdList = [...resolvedArmIds];
 
   const items: AssignmentPlanItem[] = subjects.map((s) => {
     const hit = byNorm.get(normalize(s.name));
@@ -196,10 +255,10 @@ export async function buildAssignmentPlan(
       subjectName: s.name,
       matchedSubjectId: hit?.id ?? null,
       willCreate: !hit,
-      armIds: validArmIds,
+      armIds: armIdList,
     };
   });
-  return { items, model: OPENROUTER_MODEL };
+  return { items, model: OPENROUTER_MODEL, unmatchedClassLabels: [...unmatched] };
 }
 
 // ---------- Execute (idempotent) ----------

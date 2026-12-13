@@ -44,8 +44,11 @@ router.post(
       const gate = await gateTokens(schoolId, CHARGE, "SCAN");
 
       let students: any[];
+      let sheetContext: any = null;
       try {
-        students = await extractResultSheet(file.buffer, file.mimetype);
+        const extraction = await extractResultSheet(file.buffer, file.mimetype);
+        students = extraction.students;
+        sheetContext = extraction.context;
       } catch (err: any) {
         // Release reserved tokens on failure
         await gate.release();
@@ -77,7 +80,7 @@ router.post(
         revenueNgn: CHARGE * tokenPrice,
       });
 
-      res.json({ students, count: students.length });
+      res.json({ students, context: sheetContext, count: students.length });
     } catch (err: any) {
       if (err instanceof InsufficientBalanceError) {
         return res.status(402).json({ error: err.message, required: err.required, balance: err.available });

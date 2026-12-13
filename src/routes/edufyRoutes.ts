@@ -745,11 +745,12 @@ router.post(
             : `I found ${subjectsCount} subjects, but this school has no classes or arms yet, so I can't assign them safely. Create the required classes and arms first; nothing has been changed.`;
         }
       } else if (image && intent === "RESULT_SCANNER") {
-        const students = await extractResultSheet(image.buffer, image.mimetype);
+        const extraction = await extractResultSheet(image.buffer, image.mimetype);
+        const students = extraction.students;
         reply = students.length
           ? `I extracted ${students.length} student record${students.length === 1 ? "" : "s"} from the result sheet. Review the records before applying any changes.`
           : "I could not find any student rows in the uploaded result sheet.";
-        task = { intent: "RESULT_SCANNER", status: "REVIEW_REQUIRED", count: students.length, data: students };
+        task = { intent: "RESULT_SCANNER", status: "REVIEW_REQUIRED", count: students.length, data: students, context: extraction.context };
       } else if (image) {
         const result = await callOpenRouter(
           [
