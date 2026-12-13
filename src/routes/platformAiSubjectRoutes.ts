@@ -80,15 +80,20 @@ router.post(
     // the school's class/arm records — done in the service below.
     let subjects: { name: string; confidence: "high" | "medium" | "low" }[] = [];
     let classLabels: string[] = [];
+    let interpretation = "";
+    let classEvidence: string[] = [];
     if (file) {
       const img = await resolveSubjectsFromImage(schoolId, file.buffer, file.mimetype);
       subjects = img.subjects;
       classLabels = img.classLabels ?? [];
+      interpretation = img.interpretation ?? "";
+      classEvidence = img.classEvidence ?? [];
     }
     if (prompt && prompt.trim()) {
       const p = await resolveSubjectsFromPrompt(prompt.trim());
       subjects = [...subjects, ...p.subjects];
       classLabels = [...classLabels, ...p.classLabels];
+      if (!interpretation && p.interpretation) interpretation = p.interpretation;
     }
     if (subjects.length === 0) {
       return res
@@ -97,7 +102,7 @@ router.post(
     }
 
     const plan = await buildAssignmentPlanFromLabels(schoolId, subjects, classLabels);
-    res.json(plan);
+    res.json({ ...plan, interpretation, classEvidence });
   }),
 );
 

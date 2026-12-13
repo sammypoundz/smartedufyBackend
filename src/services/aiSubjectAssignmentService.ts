@@ -21,6 +21,10 @@ export interface ResolvedSubject {
 export interface ImageResolveResult {
   subjects: ResolvedSubject[];
   classLabels: string[];
+  /** The AI's own explanation of how it determined the target classes. */
+  interpretation: string;
+  /** Verbatim snippets from the document backing that decision. */
+  classEvidence: string[];
 }
 
 export interface AssignmentPlanItem {
@@ -35,28 +39,36 @@ export interface PlanResult {
   model: string;
 }
 
-const SUBJECT_PROMPT = `You are an expert OCR assistant reading a document that lists SCHOOL SUBJECTS (a curriculum page, subject list, brochure, timetable or scheme of work).
-Extract EVERY subject name in the document. Ignore student names, scores, teachers and any other text.
-Transcribe subject names in ENGLISH, properly capitalised (e.g. "Further Mathematics", "Basic Science"). If the document is written in another language, translate each subject title into its standard English subject name (e.g. "Mathématiques" -> "Mathematics", "Kimia" -> "Chemistry"). Keep genuinely local subject titles (e.g. "Hausa", "Yoruba") as-is.
+const SUBJECT_PROMPT = `You are an expert OCR + interpretation assistant reading a document that lists SCHOOL SUBJECTS (a curriculum page, subject list, brochure, timetable, scheme of work, or course registration form).
+
+STEP 1 — EXTRACT: read every subject name in the document. Ignore student names, scores, teachers and other text.
+STEP 2 — INTERPRET: the document may be vague or implicit about which classes the subjects belong to. Infer the target classes even when not stated literally:
+- A Nigerian curriculum page listing "Basic Science, Basic Technology, Business Studies" implicitly targets JUNIOR SECONDARY (JSS) classes — output classLabels like ["JSS 1", "JSS 2", "JSS 3"] ONLY if the school structure is unknown, otherwise reflect exactly what the document shows.
+- A timetable column headed "JSS1" applies to JSS 1; a section labelled "Senior Secondary Subjects" applies to SSS classes.
+- "Science subjects for SS2" means class "SS2" (Science arm if the school splits arms).
+- If truly nothing indicates the classes, return an empty classLabels array — do NOT guess a level blindly.
 
 Rules:
 - Correct orientation mentally — the image may be rotated, dim or skewed.
 - Transcribe subject names in ENGLISH, properly capitalised (e.g. "Further Mathematics", "Basic Science"); translate non-English titles to their standard English subject names.
 - Merge duplicates case-insensitively.
 - Exclude non-subject rows (headers like "SUBJECTS", page numbers, serial numbers).
-- If the document lists subjects grouped by class/level (e.g. SSS1 Science subjects), reflect that grouping in "classLabels" when identifiable, otherwise null.
+- Output "classLabels": every class/level label the document refers to (explicit OR reasonably inferred, e.g. "JSS 1", "SS 2 Science", "Primary 5"). Normalise spelling ("Jss1" -> "JSS 1", "Sss 2" -> "SS 2"). Empty array if genuinely unidentifiable.
+- "interpretation": one short English sentence explaining how you determined the target classes (e.g. "The page groups Basic Science and Business Studies, which are junior-secondary subjects, so JSS 1–3 were inferred.").
+- "classEvidence": verbatim snippets from the document that support the class decision (empty array if inferred from subject knowledge alone).
 - confidence: "high" clear print, "medium" slightly unclear, "low" guessing.
 
 Respond with ONLY valid JSON (no markdown, no commentary):
-{"subjects":[{"name":string,"confidence":"high"|"medium"|"low","classLabels":string[]|null}]}`;
+{"subjects":[{"name":string,"confidence":"high"|"medium"|"low"}],"classLabels":string[],"interpretation":string,"classEvidence":string[]}`;
 
 const PROMPT_RESOLVE = `Extract the school SUBJECT names the user wants registered/assigned from their request.
-The user may write casually (e.g. "add Maths, English and Biology to JSS1 A and B").
-Normalise each subject to a proper, recognisable name in ENGLISH (e.g. "maths" -> "Mathematics"). If a subject name is written in another language or abbreviation, translate/expand it to its standard English subject name (e.g. "Hausa" stays "Hausa" as it is a subject title, but "chem" becomes "Chemistry").
-Also extract any class or class-arm labels mentioned (e.g. "JSS1", "SS2 Science", "Primary 5").
+The user may write casually or vaguely (e.g. "add Maths, English and Biology to JSS1 A and B" or just "register science subjects for the juniors").
+Normalise each subject to a proper, recognisable name in ENGLISH (e.g. "maths" -> "Mathematics"; "chem" -> "Chemistry").
+STEP 2 — INTERPRET the classes: if class labels are stated, output them normalised ("Jss1" -> "JSS 1"). If they are only implied (e.g. "juniors" -> ["JSS 1","JSS 2","JSS 3"], "science class" -> the SSS science class labels), infer them and explain how in "interpretation". Empty classLabels array only if nothing at all indicates a level.
+Also extract any class or class-arm labels mentioned.
 
 Respond with ONLY valid JSON (no markdown, no commentary):
-{"subjects":[{"name":string,"confidence":"high"|"medium"|"low"}],"classLabels":string[]}`;
+{"subjects":[{"name":string,"confidence":"high"|"medium"|"low"}],"classLabels":string[],"interpretation":string}`;
 
 function normalize(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -107,6 +119,11 @@ export async function resolveSubjectsFromImage(
         .filter((c: any) => typeof c === "string" && c.trim())
         .map((c: string) => c.trim())
     : [];
+  const interpretation: string =
+    typeof parsed?.interpretation === "string" ? parsed.interpretation : "";
+  const classEvidence: string[] = Array.isArray(parsed?.classEvidence)
+    ? parsed.classEvidence.filter((e: any) => typeof e === "string")
+    : [];
 
   await logAiUsage({
     schoolId,
@@ -120,12 +137,13 @@ export async function resolveSubjectsFromImage(
     tokensCharged: Math.max(1, subjects.length),
   }).catch(() => {});
 
-  return { subjects, classLabels: imgClassLabels };
+  return { subjects, classLabels: imgClassLabels, interpretation, classEvidence };
 }
 
 export async function resolveSubjectsFromPrompt(prompt: string): Promise<{
   subjects: ResolvedSubject[];
   classLabels: string[];
+  interpretation: string;
 }> {
   const { text } = await callOpenRouter(
     [{ role: "user", content: PROMPT_RESOLVE + `\n\nUSER REQUEST: ${prompt}` }],
@@ -152,7 +170,11 @@ export async function resolveSubjectsFromPrompt(prompt: string): Promise<{
         .filter((c: any) => typeof c === "string")
         .map((c: string) => c.trim())
     : [];
-  return { subjects, classLabels };
+  return {
+    subjects,
+    classLabels,
+    interpretation: typeof parsed?.interpretation === "string" ? parsed.interpretation : "",
+  };
 }
 
 function safeParse(text: string): any {
