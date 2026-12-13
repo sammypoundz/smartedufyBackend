@@ -16,10 +16,10 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
   fileFilter: (_req, file, cb) => {
-    if (["image/jpeg", "image/png", "image/webp"].includes(file.mimetype))
+    if (["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"].includes(file.mimetype))
       cb(null, true);
     else
-      cb(new Error("Invalid file type. Only JPG, PNG or WEBP images allowed."));
+      cb(new Error("Invalid file type. Only JPG, PNG, WEBP, HEIC images or PDF allowed."));
   },
 });
 
