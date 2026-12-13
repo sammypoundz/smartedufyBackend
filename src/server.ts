@@ -84,6 +84,8 @@ app.use(
 
 // Serve uploaded files
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+// Explicit scoresheet route (defensive — the static middleware above already covers it)
+app.use('/uploads/scoresheets', express.static(path.join(__dirname, '../uploads/scoresheets')));
 
 // ---------- Public routes (no authentication required) ----------
 app.get('/api/health', (req, res) => {
@@ -112,6 +114,8 @@ app.use('/api/v1', paystackWebhookRoutes);
 // request) or tenantMiddleware (which demands an X-Tenant-ID header).
 app.use('/api/platform', platformRoutes);
 app.use('/api/platform/onboarding', platformOnboardingRoutes);
+import platformScoresheetRoutes from './routes/platformScoresheetRoutes';
+app.use('/api/platform/scoresheet-imports', platformScoresheetRoutes);
 
 // ---------- Global authentication & tenant middleware ----------
 app.use(authMiddleware);      // sets req.user

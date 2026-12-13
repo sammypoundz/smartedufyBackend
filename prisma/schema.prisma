@@ -70,6 +70,7 @@ model School {
   auditLogs          AuditLog[]
   questionDocs       QuestionDoc[]
   onboardingProgress SchoolOnboardingProgress[]
+  scoresheetImports  ScoresheetImportJob[]
 
   // NEW: Settings models
   promotionRules      PromotionRule[]
@@ -1496,6 +1497,69 @@ model OnboardingRecord {
 
   @@index([batchId])
   @@map("onboarding_records")
+}
+
+// ---- AI SCORESHEET IMPORTER (Super Admin Result Compiler importer) ----
+// One row per uploaded scoresheet. Stores the ORIGINAL uploaded document, the
+// structured AI extraction (including per-row OCR confidence + source rows) and
+// the administrator's edited/validated scores. Publishing writes into the
+// EXISTING Result collection via resultService.bulkUpsert — no separate result
+// database is created.
+model ScoresheetImportJob {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  schoolId        String   @db.ObjectId
+  school          School   @relation(fields: [schoolId], references: [id])
+
+  // Import context
+  classId         String   @db.ObjectId
+  armId           String   @db.ObjectId
+  subjectId       String   @db.ObjectId
+  academicYearId  String   @db.ObjectId
+  term            String
+
+  // Original uploaded document (preserved, served by express.static /uploads)
+  originalFileUrl String
+  originalFileName String
+  originalFileType String
+
+  // Job lifecycle
+  status          String   @default("DRAFT")
+  // DRAFT | PROCESSING | REVIEW | COMPLETED | FAILED
+  importRef       String   @unique // IMP-XXXXXXXX reference id
+
+  // AI metadata
+  aiModel         String?
+  aiConfidenceAvg Float?
+
+  // Full edited workspace state as JSON string (schema-flexible like the
+  // ReportCardTemplate ai*Json pattern):
+  // { components: [{key,label,maxMark}], rows: [{rowRef, extractedName,
+  //   extractedAdmissionNo, studentId, matchType, confidence, scores:{},
+  //   total, flags:[], edited}], review: {...stats} }
+  extractionJson  String?
+
+  // Audit / stats snapshot
+  registeredStudents  Int @default(0)
+  matchedStudents     Int @default(0)
+  unmatchedStudents   Int @default(0)
+  requiringReview     Int @default(0)
+  invalidScores       Int @default(0)
+  modifiedRecords     Int @default(0)
+
+  // Publish stats
+  scoresSaved    Int?
+  recordsSkipped Int?
+  conflicts      Int?
+
+  importedBy      String  @db.ObjectId // PlatformUser id
+  importedByName  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([schoolId, createdAt])
+  @@index([importedBy])
+  @@map("scoresheet_import_jobs")
 }
 
 // ---- Platform notifications (admin alert center) ----
