@@ -1,0 +1,327 @@
+// ============================================================
+// AI SUBJECT REGISTRATION & CLASS ASSIGNMENT service
+// (Super Admin console). Resolves subject names from an uploaded
+// image OR a free-text prompt, validates them against the school's
+// existing Subject records (auto-registers genuinely new ones only
+// with explicit confirmation) and assigns them to class arms via
+// the EXISTING SubjectArm join structure (idempotent — a subject
+// already linked to the arm is skipped, not duplicated).
+// ============================================================
+import { prisma } from "../config/prisma";
+import { runWithTenant } from "../utils/tenantContext";
+import { callOpenRouter, OPENROUTER_MODEL } from "./openRouterService";
+import { documentToPageImages } from "./pdfUtils";
+import { logAiUsage } from "./aiUsageService";
+
+export interface ResolvedSubject {
+  name: string;
+  confidence: "high" | "medium" | "low";
+}
+
+export interface AssignmentPlanItem {
+  subjectName: string;
+  matchedSubjectId: string | null; // existing Subject in this school
+  willCreate: boolean; // subject not registered yet
+  armIds: string[]; // arms (class arms/categories) to assign
+}
+
+export interface PlanResult {
+  items: AssignmentPlanItem[];
+  model: string;
+}
+
+const SUBJECT_PROMPT = `You are an expert OCR assistant reading a document that lists SCHOOL SUBJECTS (a curriculum page, subject list, brochure, timetable or scheme of work).
+Extract EVERY subject name in the document. Ignore student names, scores, teachers and any other text.
+Transcribe subject names in ENGLISH, properly capitalised (e.g. "Further Mathematics", "Basic Science"). If the document is written in another language, translate each subject title into its standard English subject name (e.g. "Mathématiques" -> "Mathematics", "Kimia" -> "Chemistry"). Keep genuinely local subject titles (e.g. "Hausa", "Yoruba") as-is.
+
+Rules:
+- Correct orientation mentally — the image may be rotated, dim or skewed.
+- Transcribe subject names in ENGLISH, properly capitalised (e.g. "Further Mathematics", "Basic Science"); translate non-English titles to their standard English subject names.
+- Merge duplicates case-insensitively.
+- Exclude non-subject rows (headers like "SUBJECTS", page numbers, serial numbers).
+- If the document lists subjects grouped by class/level (e.g. SSS1 Science subjects), reflect that grouping in "classLabels" when identifiable, otherwise null.
+- confidence: "high" clear print, "medium" slightly unclear, "low" guessing.
+
+Respond with ONLY valid JSON (no markdown, no commentary):
+{"subjects":[{"name":string,"confidence":"high"|"medium"|"low","classLabels":string[]|null}]}`;
+
+const PROMPT_RESOLVE = `Extract the school SUBJECT names the user wants registered/assigned from their request.
+The user may write casually (e.g. "add Maths, English and Biology to JSS1 A and B").
+Normalise each subject to a proper, recognisable name in ENGLISH (e.g. "maths" -> "Mathematics"). If a subject name is written in another language or abbreviation, translate/expand it to its standard English subject name (e.g. "Hausa" stays "Hausa" as it is a subject title, but "chem" becomes "Chemistry").
+Also extract any class or class-arm labels mentioned (e.g. "JSS1", "SS2 Science", "Primary 5").
+
+Respond with ONLY valid JSON (no markdown, no commentary):
+{"subjects":[{"name":string,"confidence":"high"|"medium"|"low"}],"classLabels":string[]}`;
+
+function normalize(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+// ---------- AI resolution ----------
+export async function resolveSubjectsFromImage(
+  schoolId: string,
+  buffer: Buffer,
+  mimeType: string,
+): Promise<ResolvedSubject[]> {
+  const pages = await documentToPageImages(buffer, mimeType);
+  const dataUrls = pages.map((p) => `data:${p.mimeType};base64,${p.base64}`);
+  const { text, model, usage } = await callOpenRouter(
+    [
+      {
+        role: "user",
+        content: [
+          { type: "text" as const, text: SUBJECT_PROMPT },
+          ...dataUrls.map((url) => ({
+            type: "image_url" as const,
+            image_url: { url },
+          })),
+        ],
+      },
+    ],
+    { temperature: 0 },
+  );
+  if (!text)
+    throw Object.assign(new Error("AI returned no readable content."), {
+      status: 422,
+    });
+
+  const parsed = safeParse(text);
+  const subjects: ResolvedSubject[] = (
+    Array.isArray(parsed?.subjects) ? parsed.subjects : []
+  )
+    .filter((s: any) => s?.name && typeof s.name === "string")
+    .map((s: any) => ({
+      name: String(s.name).trim(),
+      confidence: ["high", "medium", "low"].includes(s.confidence)
+        ? s.confidence
+        : "medium",
+    }));
+  dedupeInPlace(subjects);
+
+  await logAiUsage({
+    schoolId,
+    operation: "SUBJECT_REGISTRATION_EXTRACT",
+    provider: "openrouter",
+    model,
+    status: "SUCCESS",
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    costUsd: usage.cost,
+    tokensCharged: Math.max(1, subjects.length),
+  }).catch(() => {});
+
+  return subjects;
+}
+
+export async function resolveSubjectsFromPrompt(prompt: string): Promise<{
+  subjects: ResolvedSubject[];
+  classLabels: string[];
+}> {
+  const { text } = await callOpenRouter(
+    [{ role: "user", content: PROMPT_RESOLVE + `\n\nUSER REQUEST: ${prompt}` }],
+    { temperature: 0 },
+  );
+  if (!text)
+    throw Object.assign(new Error("AI returned no readable content."), {
+      status: 422,
+    });
+  const parsed = safeParse(text);
+  const subjects: ResolvedSubject[] = (
+    Array.isArray(parsed?.subjects) ? parsed.subjects : []
+  )
+    .filter((s: any) => s?.name && typeof s.name === "string")
+    .map((s: any) => ({
+      name: String(s.name).trim(),
+      confidence: ["high", "medium", "low"].includes(s.confidence)
+        ? s.confidence
+        : "medium",
+    }));
+  dedupeInPlace(subjects);
+  const classLabels: string[] = Array.isArray(parsed?.classLabels)
+    ? parsed.classLabels
+        .filter((c: any) => typeof c === "string")
+        .map((c: string) => c.trim())
+    : [];
+  return { subjects, classLabels };
+}
+
+function safeParse(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const m = text.match(/\{[\s\S]*\}/);
+    if (!m)
+      throw Object.assign(new Error("AI response was not valid JSON."), {
+        status: 422,
+      });
+    return JSON.parse(m[0]);
+  }
+}
+
+function dedupeInPlace(list: ResolvedSubject[]) {
+  const seen = new Set<string>();
+  for (let i = list.length - 1; i >= 0; i--) {
+    const k = normalize(list[i].name);
+    if (!k || seen.has(k)) list.splice(i, 1);
+    else seen.add(k);
+  }
+}
+
+// ---------- Validation & assignment plan ----------
+/** Build an assignment plan: match each resolved subject against the school's
+ *  existing Subject records (case/punctuation-insensitive). Subjects that do
+ *  not exist yet are marked willCreate — they are only registered after the
+ *  administrator confirms. */
+export async function buildAssignmentPlan(
+  schoolId: string,
+  subjects: ResolvedSubject[],
+  armIds: string[],
+): Promise<PlanResult> {
+  const [existingSubjects, arms] = await Promise.all([
+    prisma.subject.findMany({
+      where: { schoolId },
+      select: { id: true, name: true },
+    }),
+    prisma.arm.findMany({
+      where: { schoolId, id: { in: armIds } },
+      select: { id: true, letter: true, alias: true },
+    }),
+  ]);
+  const byNorm = new Map(existingSubjects.map((s) => [normalize(s.name), s]));
+  const validArmIds = arms.map((a) => a.id);
+
+  const items: AssignmentPlanItem[] = subjects.map((s) => {
+    const hit = byNorm.get(normalize(s.name));
+    return {
+      subjectName: s.name,
+      matchedSubjectId: hit?.id ?? null,
+      willCreate: !hit,
+      armIds: validArmIds,
+    };
+  });
+  return { items, model: OPENROUTER_MODEL };
+}
+
+// ---------- Execute (idempotent) ----------
+export interface ExecuteReport {
+  assigned: number; // SubjectArm links created
+  alreadyAssigned: number; // link already existed — skipped
+  created: number; // new Subject rows registered
+  details: {
+    subject: string;
+    armLabels: string[];
+    status: "ASSIGNED" | "ALREADY_ASSIGNED" | "CREATED_AND_ASSIGNED";
+  }[];
+}
+
+export async function executeAssignment(
+  schoolId: string,
+  items: AssignmentPlanItem[],
+  admin: { id: string; name: string },
+): Promise<ExecuteReport> {
+  let assigned = 0;
+  let alreadyAssigned = 0;
+  let created = 0;
+  const details: ExecuteReport["details"] = [];
+
+  // armId -> label for reporting
+  const arms = await prisma.arm.findMany({
+    where: {
+      schoolId,
+      id: { in: [...new Set(items.flatMap((i) => i.armIds))] },
+    },
+    select: { id: true, letter: true, alias: true },
+  });
+  const armLabel = new Map(arms.map((a) => [a.id, a.alias || a.letter]));
+
+  for (const item of items) {
+    if (item.armIds.length === 0) continue;
+
+    // Resolve / optionally create the Subject row
+    let subjectId = item.matchedSubjectId;
+    if (!subjectId) {
+      const createdSubject = await prisma.subject.create({
+        data: { name: item.subjectName, schoolId },
+      });
+      subjectId = createdSubject.id;
+      created++;
+    }
+
+    const statuses: ("ASSIGNED" | "ALREADY_ASSIGNED")[] = [];
+    for (const armId of item.armIds) {
+      // Idempotent — reuse armService's semantics: skip if already linked
+      const existing = await prisma.subjectArm.findFirst({
+        where: { schoolId, armId, subjectId },
+      });
+      if (existing) {
+        alreadyAssigned++;
+        statuses.push("ALREADY_ASSIGNED");
+        continue;
+      }
+      await runWithTenant(schoolId, async () => {
+        await prisma.subjectArm.create({
+          data: { armId, subjectId, schoolId },
+        });
+      });
+      // Enroll the arm's students into the subject (same sync the school UI uses)
+      await runWithTenant(schoolId, async () => {
+        await syncStudentSubjects(schoolId, armId, subjectId);
+      });
+      assigned++;
+      statuses.push("ASSIGNED");
+    }
+
+    details.push({
+      subject: item.subjectName,
+      armLabels: item.armIds.map((id) => armLabel.get(id) || id),
+      status:
+        created && !item.matchedSubjectId && statuses.includes("ASSIGNED")
+          ? "CREATED_AND_ASSIGNED"
+          : statuses.every((s) => s === "ALREADY_ASSIGNED")
+            ? "ALREADY_ASSIGNED"
+            : "ASSIGNED",
+    });
+  }
+
+  await import("./platformAuditService").then(({ logPlatformActivity }) =>
+    logPlatformActivity({
+      actorId: admin.id,
+      actorName: admin.name,
+      action: "AI_SUBJECT_ASSIGNMENT",
+      targetType: "School",
+      targetId: schoolId,
+      description: `AI subject assignment: ${assigned} assigned, ${alreadyAssigned} already assigned, ${created} subjects created`,
+      metadata: { details },
+    }),
+  );
+
+  return { assigned, alreadyAssigned, created, details };
+}
+
+/** Minimal student-subject sync for the arm (mirrors syncService's enrolment
+ *  behaviour so newly assigned subjects appear in students' subject lists). */
+async function syncStudentSubjects(
+  schoolId: string,
+  armId: string,
+  subjectId: string,
+) {
+  const students = await prisma.student.findMany({
+    where: { armId, isActive: true },
+    select: { id: true },
+  });
+  const existing = await prisma.studentSubject.findMany({
+    where: { schoolId, subjectId },
+    select: { studentId: true },
+  });
+  const have = new Set(existing.map((e) => e.studentId));
+  const toCreate = students.filter((s) => !have.has(s.id));
+  if (toCreate.length) {
+    await prisma.studentSubject.createMany({
+      data: toCreate.map((s) => ({
+        studentId: s.id,
+        subjectId,
+        schoolId,
+      })),
+    });
+  }
+}

@@ -116,6 +116,8 @@ app.use('/api/platform', platformRoutes);
 app.use('/api/platform/onboarding', platformOnboardingRoutes);
 import platformScoresheetRoutes from './routes/platformScoresheetRoutes';
 app.use('/api/platform/scoresheet-imports', platformScoresheetRoutes);
+import platformAiSubjectRoutes from './routes/platformAiSubjectRoutes';
+app.use('/api/platform/ai-subjects', platformAiSubjectRoutes);
 
 // ---------- Global authentication & tenant middleware ----------
 app.use(authMiddleware);      // sets req.user
