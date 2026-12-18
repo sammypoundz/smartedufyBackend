@@ -128,15 +128,30 @@ router.post(
           });
           // Charge 1 token per extracted student (min 1) by releasing the flat
           // reservation and charging the real amount under a fresh reference.
+          // Use a distinct reference for the release ledger entry so it doesn't
+          // collide with the reserve entry already written under `gate.ref`
+          // (the TokenLedger has a unique constraint on schoolId + reference).
           const actual = Math.max(1, extracted.length);
-          await tokenWalletService.release(schoolId, 1, gate.ref);
+          // Release the flat 1-token reservation under a unique reference.
+          await tokenWalletService.release(schoolId, 1, `${gate.ref}-release`);
+          // Reserve the actual token amount under a unique reference (distinct
+          // from the release ref so the ledger unique constraint on
+          // (schoolId, reference) is not violated).
           if (actual > 1) {
-            await tokenWalletService.reserve(schoolId, actual, gate.ref + "-x");
+            await tokenWalletService.reserve(
+              schoolId,
+              actual,
+              `${gate.ref}-reserve`,
+            );
           }
+          // Charge the actual tokens under yet another unique reference. Using
+          // the same reference as reserve would make charge() a no-op (it
+          // returns duplicate: true when a ledger entry with that ref already
+          // exists), so tokens would never be marked as consumed.
           await tokenWalletService.charge(
             schoolId,
             actual,
-            actual > 1 ? gate.ref + "-x" : gate.ref,
+            `${gate.ref}-charge`,
             { operation: "ONBOARDING_EXTRACT", students: extracted.length },
           );
           gateCharged = true;
