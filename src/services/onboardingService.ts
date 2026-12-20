@@ -12,6 +12,7 @@ import { runWithTenant } from "../utils/tenantContext";
 import { studentService } from "./studentService";
 import { logPlatformActivity } from "./platformAuditService";
 import { callOpenRouter } from "./openRouterService";
+import { idGeneratorService } from "./idGeneratorService";
 
 export interface ExtractedStudent {
   name: string;
@@ -382,55 +383,71 @@ export async function registerApprovedStudents(
     failed = 0;
   for (const rec of approved) {
     try {
-      const classId = rec.className
-        ? classMap.get(normalizeClassName(rec.className)) || null
-        : null;
-      const armId = classId ? armMap.get(classId) || null : null;
-      // Duplicate guard: same ADMISSION NUMBER in this school only.
-      // Names are contact info, never identity — two students may share a name
-      // (same class, same school or across schools), so name matches must NOT
-      // be flagged as duplicates and students are never merged across schools
-      // on name/email/phone similarity.
-      const dup = rec.admissionNumber
-        ? await runWithTenant(schoolId, () =>
-            prisma.student.findFirst({
+      // Run each record's registration inside the school's tenant context so
+      // the ID Generator (claimNextId / registerManualId) and studentService
+      // can resolve the school's admission-number format from Settings → ID
+      // Generator and assign an Admission No automatically.
+      await runWithTenant(schoolId, async () => {
+        const classId = rec.className
+          ? classMap.get(normalizeClassName(rec.className)) || null
+          : null;
+        const armId = classId ? armMap.get(classId) || null : null;
+        // Duplicate guard: same ADMISSION NUMBER in this school only.
+        // Names are contact info, never identity — two students may share a name
+        // (same class, same school or across schools), so name matches must NOT
+        // be flagged as duplicates and students are never merged across schools
+        // on name/email/phone similarity.
+        const dup = rec.admissionNumber
+          ? await prisma.student.findFirst({
               where: {
                 schoolId,
                 admissionNumber: rec.admissionNumber!,
               },
               select: { id: true, name: true },
-            }),
-          )
-        : null;
-      if (dup) {
-        await prisma.onboardingRecord.update({
-          where: { id: rec.id },
-          data: {
-            status: "DUPLICATE",
-            duplicateOfId: dup.id,
-            flags: { push: "DUPLICATE" },
-          },
-        });
-        duplicates++;
-        continue;
-      }
-      // Reuse the school's own student-creation service (creates user + student
-      // in the school's tenant context).
-      await runWithTenant(schoolId, () =>
-        studentService.create({
+            })
+          : null;
+        if (dup) {
+          await prisma.onboardingRecord.update({
+            where: { id: rec.id },
+            data: {
+              status: "DUPLICATE",
+              duplicateOfId: dup.id,
+              flags: { push: "DUPLICATE" },
+            },
+          });
+          duplicates++;
+          return;
+        }
+        // Use the school's admission-number auto-assigning system (ID Generator,
+        // Settings → ID Generator). When the extracted record carries an
+        // admission number, register it so the shared counter advances past it
+        // and duplicates are rejected. When none is present, auto-claim the next
+        // ID from the school's STUDENT format (e.g. STU-2026-0001).
+        let admissionNumber: string | undefined;
+        if (rec.admissionNumber?.trim()) {
+          admissionNumber = await idGeneratorService.registerManualId(
+            "STUDENT",
+            rec.admissionNumber.trim(),
+          );
+        } else {
+          admissionNumber = await idGeneratorService.claimNextId("STUDENT");
+        }
+        // Reuse the school's own student-creation service (creates user + student
+        // in the school's tenant context).
+        await studentService.create({
           name: rec.name,
           gender: rec.gender || undefined,
           religion: rec.religion || undefined,
-          admissionNumber: rec.admissionNumber || undefined,
+          admissionNumber,
           classId: classId || undefined,
           armId: armId || undefined,
-        }),
-      );
-      await prisma.onboardingRecord.update({
-        where: { id: rec.id },
-        data: { status: "REGISTERED" },
+        });
+        await prisma.onboardingRecord.update({
+          where: { id: rec.id },
+          data: { status: "REGISTERED" },
+        });
+        registered++;
       });
-      registered++;
     } catch (e) {
       console.error("onboarding register failed:", (e as Error).message);
       await prisma.onboardingRecord.update({

@@ -309,8 +309,17 @@ router.post(
   requirePlatformRole("SUPER_ADMIN", "ONBOARDING_OFFICER"),
   asyncRoute(async (req, res) => {
     const batchId = String(req.params.id);
+    // "Valid" means the record isn't flagged as invalid, a duplicate, or
+    // pointing at a class the school doesn't have. Soft flags such as
+    // MISSING_FIELDS / LOW_CONFIDENCE are review hints, not blockers —
+    // otherwise a batch where every student is missing e.g. gender would
+    // approve 0 records and register 0 students.
     const result = await prisma.onboardingRecord.updateMany({
-      where: { batchId, status: "PENDING", flags: { has: "NOT_A_FLAG" } },
+      where: {
+        batchId,
+        status: "PENDING",
+        flags: { none: { in: ["INVALID", "DUPLICATE", "CLASS_NOT_FOUND"] } },
+      },
       data: { status: "APPROVED" },
     });
     res.json({ approved: result.count });
