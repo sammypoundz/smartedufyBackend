@@ -309,16 +309,15 @@ router.post(
   requirePlatformRole("SUPER_ADMIN", "ONBOARDING_OFFICER"),
   asyncRoute(async (req, res) => {
     const batchId = String(req.params.id);
-    // "Valid" means the record isn't flagged as invalid, a duplicate, or
-    // pointing at a class the school doesn't have. Soft flags such as
-    // MISSING_FIELDS / LOW_CONFIDENCE are review hints, not blockers —
-    // otherwise a batch where every student is missing e.g. gender would
-    // approve 0 records and register 0 students.
+    // Approve every PENDING record in the batch. Blocking flags (INVALID,
+    // DUPLICATE, CLASS_NOT_FOUND) are enforced per-record during registration
+    // in registerApprovedStudents, which re-checks duplicates before each
+    // student is created. Soft flags (MISSING_FIELDS, LOW_CONFIDENCE) are
+    // review hints and do not block approval.
     const result = await prisma.onboardingRecord.updateMany({
       where: {
         batchId,
         status: "PENDING",
-        flags: { none: { in: ["INVALID", "DUPLICATE", "CLASS_NOT_FOUND"] } },
       },
       data: { status: "APPROVED" },
     });
@@ -343,6 +342,51 @@ router.post(
       name: req.platformUser!.name,
     });
     res.json(report);
+  }),
+);
+
+// Live registration progress — polled by the UI for the progress bar.
+// Counts how many records in the batch have reached a terminal status
+// (REGISTERED / DUPLICATE / REJECTED) versus how many are still APPROVED/PENDING.
+router.get(
+  "/:id/progress",
+  platformAuth,
+  requirePlatformRole("SUPER_ADMIN", "ONBOARDING_OFFICER"),
+  asyncRoute(async (req: PlatformAuthRequest, res: Response) => {
+    const batchId = String(req.params.id);
+    const batch = await prisma.onboardingBatch.findUnique({
+      where: { id: batchId },
+      select: { id: true, schoolId: true },
+    });
+    if (!batch) return res.status(404).json({ error: "Batch not found" });
+
+    const rows = await prisma.onboardingRecord.groupBy({
+      by: ["status"],
+      where: { batchId },
+      _count: { status: true },
+    });
+    const counts: Record<string, number> = {};
+    for (const r of rows) counts[r.status] = r._count.status;
+
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
+    const processed =
+      (counts["REGISTERED"] || 0) +
+      (counts["DUPLICATE"] || 0) +
+      (counts["REJECTED"] || 0);
+    const remaining =
+      (counts["APPROVED"] || 0) + (counts["PENDING"] || 0);
+
+    res.json({
+      batchId,
+      schoolId: batch.schoolId,
+      total,
+      registered: counts["REGISTERED"] || 0,
+      duplicates: counts["DUPLICATE"] || 0,
+      rejected: counts["REJECTED"] || 0,
+      processed,
+      remaining,
+      percent: total > 0 ? Math.round((processed / total) * 100) : 0,
+    });
   }),
 );
 
