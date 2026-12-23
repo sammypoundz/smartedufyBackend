@@ -19,10 +19,10 @@ const upload = (0, multer_1.default)({
     storage: multer_1.default.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
     fileFilter: (_req, file, cb) => {
-        if (["image/jpeg", "image/png", "image/webp"].includes(file.mimetype))
+        if (["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"].includes(file.mimetype))
             cb(null, true);
         else
-            cb(new Error("Invalid file type. Only JPG, PNG or WEBP images allowed."));
+            cb(new Error("Invalid file type. Only JPG, PNG, WEBP, HEIC images or PDF allowed."));
     },
 });
 router.post("/result-sheet", auth_1.authMiddleware, (0, roleGuard_1.privilegeGuard)("results"), upload.single("image"), async (req, res) => {
@@ -38,8 +38,11 @@ router.post("/result-sheet", auth_1.authMiddleware, (0, roleGuard_1.privilegeGua
         const CHARGE = 1;
         const gate = await (0, tokenGate_1.gateTokens)(schoolId, CHARGE, "SCAN");
         let students;
+        let sheetContext = null;
         try {
-            students = await (0, aiService_1.extractResultSheet)(file.buffer, file.mimetype);
+            const extraction = await (0, aiService_1.extractResultSheet)(file.buffer, file.mimetype);
+            students = extraction.students;
+            sheetContext = extraction.context;
         }
         catch (err) {
             // Release reserved tokens on failure
@@ -70,7 +73,7 @@ router.post("/result-sheet", auth_1.authMiddleware, (0, roleGuard_1.privilegeGua
             tokensCharged: CHARGE,
             revenueNgn: CHARGE * tokenPrice,
         });
-        res.json({ students, count: students.length });
+        res.json({ students, context: sheetContext, count: students.length });
     }
     catch (err) {
         if (err instanceof tokenWalletService_1.InsufficientBalanceError) {

@@ -9,6 +9,8 @@ import { InsufficientBalanceError } from "../services/tokenWalletService";
 import { gateTokens } from "../services/tokenGate";
 import { getTokenPrice } from "../services/platformSettingsService";
 import { OPENROUTER_MODEL } from "../services/openRouterService";
+import { saveScannedResults } from "../services/aiScanSaveService";
+import { z } from "zod";
 
 const router = Router();
 
@@ -89,6 +91,62 @@ router.post(
       res
         .status(err.status || 500)
         .json({ error: err.message || "Failed to scan result sheet" });
+    }
+  },
+);
+
+// POST /api/ai-scan/save-results — save reviewed scan rows straight into the
+// Result table (no Result Compiler round-trip). Resolves class/subject/term
+// from explicit IDs when given, otherwise from the AI-read sheet labels.
+const saveSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        admissionNumber: z.string().nullable().optional(),
+        ca1: z.number().min(0).max(100).nullable().optional(),
+        ca2: z.number().min(0).max(100).nullable().optional(),
+        ca3: z.number().min(0).max(100).nullable().optional(),
+        exam: z.number().min(0).max(100).nullable().optional(),
+      }),
+    )
+    .min(1),
+  context: z
+    .object({
+      armId: z.string().optional(),
+      subjectId: z.string().optional(),
+      term: z.string().optional(),
+      academicYearId: z.string().optional(),
+      detectedClassLabel: z.string().nullable().optional(),
+      detectedSubject: z.string().nullable().optional(),
+      detectedTerm: z.string().nullable().optional(),
+    })
+    .optional(),
+});
+
+router.post(
+  "/save-results",
+  authMiddleware,
+  privilegeGuard("results"),
+  async (req: Request, res: Response) => {
+    const parsed = saveSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ error: parsed.error.issues[0]?.message || "Invalid payload" });
+    }
+    try {
+      const report = await saveScannedResults(
+        req.user!.schoolId,
+        parsed.data.rows,
+        parsed.data.context ?? {},
+      );
+      res.json(report);
+    } catch (err: any) {
+      console.error("AI scan save error:", err.message);
+      res
+        .status(err.status || 400)
+        .json({ error: err.message || "Failed to save scanned results" });
     }
   },
 );

@@ -35,13 +35,18 @@ async function gateTokens(schoolId, tokens, operation) {
         ref,
         charge: async () => {
             const price = await (0, platformSettingsService_1.getTokenPrice)();
-            await tokenWalletService_1.tokenWalletService.charge(schoolId, tokens, ref, { operation });
+            // Use a distinct reference from the reserve entry so the charge ledger
+            // write does not collide with the unique (schoolId, reference) constraint.
+            await tokenWalletService_1.tokenWalletService.charge(schoolId, tokens, `${ref}-charge`, { operation });
             // Revenue is logged by the caller via logAiUsage; nothing else here.
             void price;
         },
         release: async () => {
             try {
-                await tokenWalletService_1.tokenWalletService.release(schoolId, tokens, ref);
+                // Use a distinct reference from the reserve entry so the release
+                // ledger write does not collide with the unique (schoolId,
+                // reference) constraint.
+                await tokenWalletService_1.tokenWalletService.release(schoolId, tokens, `${ref}-release`);
             }
             catch (e) {
                 console.error("token release failed:", e.message);

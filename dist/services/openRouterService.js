@@ -20,7 +20,9 @@ async function callOpenRouter(messages, options = {}) {
             messages,
             temperature: options.temperature ?? 0,
             max_tokens: options.maxTokens,
-            response_format: { type: "json_object" },
+            ...(options.jsonMode === false
+                ? {}
+                : { response_format: { type: "json_object" } }),
             usage: { include: true },
         }),
     });
@@ -48,6 +50,7 @@ async function callOpenRouter(messages, options = {}) {
         text,
         id: data.id,
         model: data.model || options.model || exports.OPENROUTER_MODEL,
+        finishReason: data.choices?.[0]?.finish_reason || undefined,
         usage: data.usage || {},
     };
 }

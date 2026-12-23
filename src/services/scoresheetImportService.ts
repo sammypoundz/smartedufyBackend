@@ -31,6 +31,16 @@ export interface ExtractedRow {
   unreadable: string[]; // component keys the AI could not read confidently
 }
 
+export interface ExtractionResult {
+  components: AssessmentComponent[];
+  rows: ExtractedRow[];
+  // Document-level fields extracted from the scoresheet header (class, subject).
+  // May be null when the AI cannot read them confidently — the caller falls
+  // back to the explicitly-passed classId/subjectId.
+  extractedClass: string | null;
+  extractedSubject: string | null;
+}
+
 export interface CompilerRow extends ExtractedRow {
   studentId: string | null; // matched registered student
   matchType: "ADMISSION_NUMBER" | "EXACT_NAME" | "FUZZY_NAME" | "UNMATCHED" | "PENDING_CONFIRM";
@@ -53,9 +63,10 @@ Rules:
 - transcribe names exactly as written; admissionNumber null if the sheet has no such column.
 - Give each row a source-row reference "rowRef" (e.g. "row 1", "row 2"...) in table order.
 - confidence: "high" clear print/writing, "medium" slightly unclear, "low" when guessing.
+- READ THE DOCUMENT HEADER: identify the CLASS (e.g. "JSS 1", "SS 2", "Grade 5", "Primary 3") and the SUBJECT (e.g. "Mathematics", "English Language", "Physics") printed on the scoresheet. Return them as "className" and "subjectName". If either is not visible or unreadable, set it to null.
 
 Respond with ONLY valid JSON (no markdown, no commentary) exactly matching:
-{"components":[{"key":"ca1","label":"1st CA","maxMark":20}],
+{"className":"JSS 1","subjectName":"Mathematics","components":[{"key":"ca1","label":"1st CA","maxMark":20}],
  "students":[{"rowRef":"row 1","name":"","admissionNumber":null,
    "scores":{"ca1":12,"ca2":null,"exam":45},"total":57,
    "confidence":"high","unreadable":["ca2"]}]}`;
@@ -106,7 +117,7 @@ export async function extractScoresheet(
   buffer: Buffer,
   mimeType: string,
   componentsHint: AssessmentComponent[],
-): Promise<{ components: AssessmentComponent[]; rows: ExtractedRow[] }> {
+): Promise<ExtractionResult> {
   const pages = await documentToPageImages(buffer, mimeType);
   const hint = componentsHint
     .map((c) => `${c.key}(${c.label}, max ${c.maxMark})`)
@@ -202,7 +213,16 @@ export async function extractScoresheet(
     processingMs: 0,
   }).catch(() => {});
 
-  return { components, rows };
+  return {
+    components,
+    rows,
+    extractedClass: typeof parsed?.className === "string" && parsed.className.trim()
+      ? parsed.className.trim()
+      : null,
+    extractedSubject: typeof parsed?.subjectName === "string" && parsed.subjectName.trim()
+      ? parsed.subjectName.trim()
+      : null,
+  };
 }
 
 // ---------- Student matching ----------

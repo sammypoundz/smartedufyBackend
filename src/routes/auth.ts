@@ -324,7 +324,7 @@ router.post('/register-school', async (req, res, next) => {
     try {
       admin = await runWithTenant(school.id, async () => {
         const userIdCode = await idGeneratorService.claimNextId('ADMIN');
-        return prisma.$transaction(async (tx) => {
+        return prisma.$transaction(async (tx: any) => {
           const createdAdmin = await tx.user.create({
             data: {
               name: data.adminName,
@@ -433,7 +433,7 @@ router.post('/register', async (req, res, next) => {
         userIdCode = await idGeneratorService.claimNextId(data.role);
       }
 
-      return prisma.$transaction(async (tx) => {
+      return prisma.$transaction(async (tx: any) => {
       const createdUser = await tx.user.create({
         data: {
           name: data.name,

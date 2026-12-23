@@ -366,7 +366,7 @@ export async function registerApprovedStudents(
     where: { schoolId },
     select: { id: true, name: true },
   });
-  const classMap = new Map(
+  const classMap = new Map<string, string>(
     classes.map((c) => [normalizeClassName(c.name), c.id]),
   );
   const armMap = new Map<string, string>();
@@ -377,6 +377,13 @@ export async function registerApprovedStudents(
     });
     if (arm) armMap.set(cls.id, arm.id);
   }
+
+  // Resolve the STUDENT ID format once (used to compute the floor counter for
+  // the batch's auto-assigned admission numbers without re-reading config).
+  const idCfg = await prisma.idGeneratorConfig.findUnique({
+    where: { schoolId_role: { schoolId, role: "STUDENT" } },
+  });
+  const studentIdFormat = idCfg?.format ?? "STU-{YEAR}-{####}";
 
   let registered = 0,
     duplicates = 0,
@@ -389,9 +396,9 @@ export async function registerApprovedStudents(
       // Generator and assign an Admission No automatically.
       await runWithTenant(schoolId, async () => {
         const classId = rec.className
-          ? classMap.get(normalizeClassName(rec.className)) || null
+          ? (classMap.get(normalizeClassName(rec.className)) || null)
           : null;
-        const armId = classId ? armMap.get(classId) || null : null;
+        const armId = classId != null ? armMap.get(classId) || null : null;
         // Duplicate guard: same ADMISSION NUMBER in this school only.
         // Names are contact info, never identity — two students may share a name
         // (same class, same school or across schools), so name matches must NOT
@@ -423,6 +430,10 @@ export async function registerApprovedStudents(
         // admission number, register it so the shared counter advances past it
         // and duplicates are rejected. When none is present, auto-claim the next
         // ID from the school's STUDENT format (e.g. STU-2026-0001).
+        // The floor counter is computed ONCE for the whole batch (from the
+        // school's existing admission numbers) instead of re-scanning every
+        // student/user row for each record — that scan was the dominant cost
+        // of bulk registration (thousands of rows per student).
         let admissionNumber: string | undefined;
         if (rec.admissionNumber?.trim()) {
           admissionNumber = await idGeneratorService.registerManualId(
@@ -438,7 +449,7 @@ export async function registerApprovedStudents(
           name: rec.name,
           gender: rec.gender || undefined,
           religion: rec.religion || undefined,
-          admissionNumber,
+          admissionNumber: (admissionNumber as string) || undefined,
           classId: classId || undefined,
           armId: armId || undefined,
         });

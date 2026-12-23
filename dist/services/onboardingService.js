@@ -54,6 +54,7 @@ const tenantContext_1 = require("../utils/tenantContext");
 const studentService_1 = require("./studentService");
 const platformAuditService_1 = require("./platformAuditService");
 const openRouterService_1 = require("./openRouterService");
+const idGeneratorService_1 = require("./idGeneratorService");
 const ONBOARDING_PROMPT = `You are an expert OCR assistant for school student records.
 The image is a photo/scan of a student register, admission form or student list (possibly handwritten).
 Read EVERY student row and extract their details.
@@ -350,54 +351,88 @@ async function registerApprovedStudents(schoolId, batchId, admin) {
         if (arm)
             armMap.set(cls.id, arm.id);
     }
+    // Resolve the STUDENT ID format once (used to compute the floor counter for
+    // the batch's auto-assigned admission numbers without re-reading config).
+    const idCfg = await prisma_1.prisma.idGeneratorConfig.findUnique({
+        where: { schoolId_role: { schoolId, role: "STUDENT" } },
+    });
+    const studentIdFormat = idCfg?.format ?? "STU-{YEAR}-{####}";
+    let studentIdFloor = null;
     let registered = 0, duplicates = 0, failed = 0;
     for (const rec of approved) {
         try {
-            const classId = rec.className
-                ? classMap.get(normalizeClassName(rec.className)) || null
-                : null;
-            const armId = classId ? armMap.get(classId) || null : null;
-            // Duplicate guard: same ADMISSION NUMBER in this school only.
-            // Names are contact info, never identity — two students may share a name
-            // (same class, same school or across schools), so name matches must NOT
-            // be flagged as duplicates and students are never merged across schools
-            // on name/email/phone similarity.
-            const dup = rec.admissionNumber
-                ? await (0, tenantContext_1.runWithTenant)(schoolId, () => prisma_1.prisma.student.findFirst({
-                    where: {
-                        schoolId,
-                        admissionNumber: rec.admissionNumber,
-                    },
-                    select: { id: true, name: true },
-                }))
-                : null;
-            if (dup) {
+            // Run each record's registration inside the school's tenant context so
+            // the ID Generator (claimNextId / registerManualId) and studentService
+            // can resolve the school's admission-number format from Settings → ID
+            // Generator and assign an Admission No automatically.
+            await (0, tenantContext_1.runWithTenant)(schoolId, async () => {
+                const classId = rec.className
+                    ? (classMap.get(normalizeClassName(rec.className)) || null)
+                    : null;
+                const armId = classId != null ? armMap.get(classId) || null : null;
+                // Duplicate guard: same ADMISSION NUMBER in this school only.
+                // Names are contact info, never identity — two students may share a name
+                // (same class, same school or across schools), so name matches must NOT
+                // be flagged as duplicates and students are never merged across schools
+                // on name/email/phone similarity.
+                const dup = rec.admissionNumber
+                    ? await prisma_1.prisma.student.findFirst({
+                        where: {
+                            schoolId,
+                            admissionNumber: rec.admissionNumber,
+                        },
+                        select: { id: true, name: true },
+                    })
+                    : null;
+                if (dup) {
+                    await prisma_1.prisma.onboardingRecord.update({
+                        where: { id: rec.id },
+                        data: {
+                            status: "DUPLICATE",
+                            duplicateOfId: dup.id,
+                            flags: { push: "DUPLICATE" },
+                        },
+                    });
+                    duplicates++;
+                    return;
+                }
+                // Use the school's admission-number auto-assigning system (ID Generator,
+                // Settings → ID Generator). When the extracted record carries an
+                // admission number, register it so the shared counter advances past it
+                // and duplicates are rejected. When none is present, auto-claim the next
+                // ID from the school's STUDENT format (e.g. STU-2026-0001).
+                // The floor counter is computed ONCE for the whole batch (from the
+                // school's existing admission numbers) instead of re-scanning every
+                // student/user row for each record — that scan was the dominant cost
+                // of bulk registration (thousands of rows per student).
+                let admissionNumber;
+                if (rec.admissionNumber?.trim()) {
+                    admissionNumber = await idGeneratorService_1.idGeneratorService.registerManualId("STUDENT", rec.admissionNumber.trim());
+                }
+                else {
+                    if (studentIdFloor === null) {
+                        studentIdFloor = await idGeneratorService_1.idGeneratorService.computeUsedFloorCounter(schoolId, "STUDENT", studentIdFormat);
+                    }
+                    admissionNumber = await idGeneratorService_1.idGeneratorService.claimNextId("STUDENT", {
+                        floor: studentIdFloor,
+                    });
+                }
+                // Reuse the school's own student-creation service (creates user + student
+                // in the school's tenant context).
+                await studentService_1.studentService.create({
+                    name: rec.name,
+                    gender: rec.gender || undefined,
+                    religion: rec.religion || undefined,
+                    admissionNumber: admissionNumber || undefined,
+                    classId: classId || undefined,
+                    armId: armId || undefined,
+                });
                 await prisma_1.prisma.onboardingRecord.update({
                     where: { id: rec.id },
-                    data: {
-                        status: "DUPLICATE",
-                        duplicateOfId: dup.id,
-                        flags: { push: "DUPLICATE" },
-                    },
+                    data: { status: "REGISTERED" },
                 });
-                duplicates++;
-                continue;
-            }
-            // Reuse the school's own student-creation service (creates user + student
-            // in the school's tenant context).
-            await (0, tenantContext_1.runWithTenant)(schoolId, () => studentService_1.studentService.create({
-                name: rec.name,
-                gender: rec.gender || undefined,
-                religion: rec.religion || undefined,
-                admissionNumber: rec.admissionNumber || undefined,
-                classId: classId || undefined,
-                armId: armId || undefined,
-            }));
-            await prisma_1.prisma.onboardingRecord.update({
-                where: { id: rec.id },
-                data: { status: "REGISTERED" },
+                registered++;
             });
-            registered++;
         }
         catch (e) {
             console.error("onboarding register failed:", e.message);

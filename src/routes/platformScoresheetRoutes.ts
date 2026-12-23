@@ -199,9 +199,9 @@ router.post(
   asyncRoute(async (req: PlatformAuthRequest, res: Response) => {
     const schema = z.object({
       schoolId: z.string().min(1),
-      classId: z.string().min(1),
-      armId: z.string().min(1),
-      subjectId: z.string().min(1),
+      classId: z.string().min(1).optional(),
+      armId: z.string().min(1).optional(),
+      subjectId: z.string().min(1).optional(),
       academicYearId: z.string().min(1),
       term: z.string().min(1),
     });
@@ -218,6 +218,130 @@ router.post(
     });
     if (!school) return res.status(404).json({ error: "School not found" });
 
+    // Resolve class/arm/subject IDs: prefer explicitly-passed values, fall back
+    // to AI-extracted names from the scanned document header.
+    let classId = ctx.classId ?? null;
+    let armId = ctx.armId ?? null;
+    let subjectId = ctx.subjectId ?? null;
+    let extractedClass: string | null = null;
+    let extractedSubject: string | null = null;
+
+    if (!classId || !armId || !subjectId) {
+      // Need AI extraction to read class/subject names from the document.
+      const components = await defaultComponents(ctx.schoolId);
+      const { components: finalComponents, rows, extractedClass: ec, extractedSubject: es } =
+        await extractScoresheet(
+          ctx.schoolId,
+          fs.readFileSync(file.path),
+          file.mimetype,
+          components,
+        );
+      extractedClass = ec;
+      extractedSubject = es;
+
+      if (!classId && extractedClass) {
+        const cls = await prisma.class.findFirst({
+          where: { schoolId: ctx.schoolId, name: { contains: extractedClass, mode: "insensitive" } },
+          select: { id: true },
+        });
+        if (cls) classId = cls.id;
+      }
+      if (classId && !armId) {
+        const arm = await prisma.arm.findFirst({
+          where: { classId, schoolId: ctx.schoolId },
+          select: { id: true },
+        });
+        if (arm) armId = arm.id;
+      }
+      if (!subjectId && extractedSubject) {
+        const subj = await prisma.subject.findFirst({
+          where: { schoolId: ctx.schoolId, name: { contains: extractedSubject, mode: "insensitive" } },
+          select: { id: true },
+        });
+        if (subj) subjectId = subj.id;
+      }
+
+      if (!classId || !armId || !subjectId) {
+        return res.status(400).json({
+          error: "Could not determine class, arm, and subject from the scanned document. Please select them manually.",
+          extractedClass,
+          extractedSubject,
+        });
+      }
+
+      const matched = await matchRows(ctx.schoolId, armId, rows);
+      const registeredIds = (
+        await prisma.student.findMany({
+          where: { armId, isActive: true },
+          select: { id: true },
+        })
+      ).map((s) => s.id);
+      validateRows(matched, finalComponents, registeredIds);
+
+      const confScore = { high: 1, medium: 0.6, low: 0.3 } as const;
+      const avgConfidence = matched.length
+        ? matched.reduce((a, r) => a + confScore[r.confidence], 0) /
+            matched.length
+        : 0;
+
+      const job = await prisma.scoresheetImportJob.create({
+        data: {
+          schoolId: ctx.schoolId,
+          classId,
+          armId,
+          subjectId,
+          academicYearId: ctx.academicYearId,
+          term: ctx.term,
+          originalFileUrl: `/uploads/scoresheets/${file.filename}`,
+          originalFileName: file.originalname,
+          originalFileType: file.mimetype,
+          status: "REVIEW",
+          importRef: makeImportRef(),
+          aiModel: "openrouter",
+          aiConfidenceAvg: avgConfidence,
+          extractionJson: JSON.stringify({
+            components: finalComponents,
+            rows: matched,
+          }),
+          registeredStudents: registeredIds.length,
+          matchedStudents: matched.filter(
+            (r) => r.studentId && r.matchType !== "PENDING_CONFIRM",
+          ).length,
+          unmatchedStudents: matched.filter((r) => !r.studentId).length,
+          requiringReview: matched.filter((r) => r.flags.length).length,
+          invalidScores: matched.filter((r) => r.flags.includes("OVER_MAX"))
+            .length,
+          importedBy: req.platformUser!.id,
+          importedByName: req.platformUser!.name,
+        },
+      });
+
+      await logPlatformActivity({
+        actorId: req.platformUser!.id,
+        actorName: req.platformUser!.name,
+        actorRole: req.platformUser!.role,
+        action: "SCORESHEET_IMPORT_UPLOAD",
+        targetType: "ScoresheetImportJob",
+        targetId: job.id,
+        description: `Imported scoresheet ${file.originalname} for ${school.name} — AI extracted class="${extractedClass}" subject="${extractedSubject}"`,
+        metadata: { classId, armId, subjectId, extractedClass, extractedSubject },
+        ipAddress: req.ip,
+      });
+
+      return res.json({
+        id: job.id,
+        status: job.status,
+        extractedClass,
+        extractedSubject,
+        resolvedClassId: classId,
+        resolvedArmId: armId,
+        resolvedSubjectId: subjectId,
+        requiringReview: job.requiringReview,
+        invalidScores: job.invalidScores,
+      });
+    }
+
+    // All IDs explicitly provided — original fast path.
     const components = await defaultComponents(ctx.schoolId);
     const { components: finalComponents, rows } = await extractScoresheet(
       ctx.schoolId,
@@ -225,7 +349,7 @@ router.post(
       file.mimetype,
       components,
     );
-    const matched = await matchRows(ctx.schoolId, ctx.armId, rows);
+    const matched = await matchRows(ctx.schoolId, ctx.armId!, rows);
 
     const registeredIds = (
       await prisma.student.findMany({
@@ -238,15 +362,15 @@ router.post(
     const confScore = { high: 1, medium: 0.6, low: 0.3 } as const;
     const avgConfidence = matched.length
       ? matched.reduce((a, r) => a + confScore[r.confidence], 0) /
-        matched.length
+          matched.length
       : 0;
 
     const job = await prisma.scoresheetImportJob.create({
       data: {
         schoolId: ctx.schoolId,
-        classId: ctx.classId,
-        armId: ctx.armId,
-        subjectId: ctx.subjectId,
+        classId: ctx.classId!,
+        armId: ctx.armId!,
+        subjectId: ctx.subjectId!,
         academicYearId: ctx.academicYearId,
         term: ctx.term,
         originalFileUrl: `/uploads/scoresheets/${file.filename}`,

@@ -106,12 +106,23 @@ router.post("/", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatform
                 });
                 // Charge 1 token per extracted student (min 1) by releasing the flat
                 // reservation and charging the real amount under a fresh reference.
+                // Use a distinct reference for the release ledger entry so it doesn't
+                // collide with the reserve entry already written under `gate.ref`
+                // (the TokenLedger has a unique constraint on schoolId + reference).
                 const actual = Math.max(1, extracted.length);
-                await tokenWalletService_1.tokenWalletService.release(schoolId, 1, gate.ref);
+                // Release the flat 1-token reservation under a unique reference.
+                await tokenWalletService_1.tokenWalletService.release(schoolId, 1, `${gate.ref}-release`);
+                // Reserve the actual token amount under a unique reference (distinct
+                // from the release ref so the ledger unique constraint on
+                // (schoolId, reference) is not violated).
                 if (actual > 1) {
-                    await tokenWalletService_1.tokenWalletService.reserve(schoolId, actual, gate.ref + "-x");
+                    await tokenWalletService_1.tokenWalletService.reserve(schoolId, actual, `${gate.ref}-reserve`);
                 }
-                await tokenWalletService_1.tokenWalletService.charge(schoolId, actual, actual > 1 ? gate.ref + "-x" : gate.ref, { operation: "ONBOARDING_EXTRACT", students: extracted.length });
+                // Charge the actual tokens under yet another unique reference. Using
+                // the same reference as reserve would make charge() a no-op (it
+                // returns duplicate: true when a ledger entry with that ref already
+                // exists), so tokens would never be marked as consumed.
+                await tokenWalletService_1.tokenWalletService.charge(schoolId, actual, `${gate.ref}-charge`, { operation: "ONBOARDING_EXTRACT", students: extracted.length });
                 gateCharged = true;
             }
             catch (err) {
@@ -242,8 +253,16 @@ router.patch("/records/:id", platformAuth_1.platformAuth, (0, platformAuth_1.req
 // Approve all validated (non-duplicate, non-rejected) records in a batch
 router.post("/:id/approve-all", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatformRole)("SUPER_ADMIN", "ONBOARDING_OFFICER"), asyncRoute(async (req, res) => {
     const batchId = String(req.params.id);
+    // Approve every PENDING record in the batch. Blocking flags (INVALID,
+    // DUPLICATE, CLASS_NOT_FOUND) are enforced per-record during registration
+    // in registerApprovedStudents, which re-checks duplicates before each
+    // student is created. Soft flags (MISSING_FIELDS, LOW_CONFIDENCE) are
+    // review hints and do not block approval.
     const result = await prisma_1.prisma.onboardingRecord.updateMany({
-        where: { batchId, status: "PENDING", flags: { has: "NOT_A_FLAG" } },
+        where: {
+            batchId,
+            status: "PENDING",
+        },
         data: { status: "APPROVED" },
     });
     res.json({ approved: result.count });
@@ -261,6 +280,42 @@ router.post("/:id/register", platformAuth_1.platformAuth, (0, platformAuth_1.req
         name: req.platformUser.name,
     });
     res.json(report);
+}));
+// Live registration progress — polled by the UI for the progress bar.
+// Counts how many records in the batch have reached a terminal status
+// (REGISTERED / DUPLICATE / REJECTED) versus how many are still APPROVED/PENDING.
+router.get("/:id/progress", platformAuth_1.platformAuth, (0, platformAuth_1.requirePlatformRole)("SUPER_ADMIN", "ONBOARDING_OFFICER"), asyncRoute(async (req, res) => {
+    const batchId = String(req.params.id);
+    const batch = await prisma_1.prisma.onboardingBatch.findUnique({
+        where: { id: batchId },
+        select: { id: true, schoolId: true },
+    });
+    if (!batch)
+        return res.status(404).json({ error: "Batch not found" });
+    const rows = await prisma_1.prisma.onboardingRecord.groupBy({
+        by: ["status"],
+        where: { batchId },
+        _count: { status: true },
+    });
+    const counts = {};
+    for (const r of rows)
+        counts[r.status] = r._count.status;
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
+    const processed = (counts["REGISTERED"] || 0) +
+        (counts["DUPLICATE"] || 0) +
+        (counts["REJECTED"] || 0);
+    const remaining = (counts["APPROVED"] || 0) + (counts["PENDING"] || 0);
+    res.json({
+        batchId,
+        schoolId: batch.schoolId,
+        total,
+        registered: counts["REGISTERED"] || 0,
+        duplicates: counts["DUPLICATE"] || 0,
+        rejected: counts["REJECTED"] || 0,
+        processed,
+        remaining,
+        percent: total > 0 ? Math.round((processed / total) * 100) : 0,
+    });
 }));
 // Classes referenced by the batch that don't exist in the target school —
 // used by the UI to prompt for confirmation before creating them.

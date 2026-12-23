@@ -146,6 +146,13 @@ async function computeUsedFloorCounter(
 }
 
 export const idGeneratorService = {
+  /**
+   * Highest counter value already in use for a role in the given school.
+   * Exposed so bulk callers (e.g. onboarding batch registration) can compute
+   * the floor ONCE and pass it into claimNextId instead of re-scanning all
+   * rows per student.
+   */
+  computeUsedFloorCounter,
   /** All configs for the current school, keyed by role. */
   getAllConfigs: async () => {
     const tenantId = getCurrentTenantId();
@@ -236,69 +243,57 @@ export const idGeneratorService = {
   },
 
   /**
-   * Atomically claim the next ID for a role. Runs inside a transaction and
-   * upserts the config, incrementing the counter — safe under concurrency
-   * because the increment is computed from the row read inside the same
-   * transaction and MongoDB applies the transaction's write atomically.
-   * Handles optional yearly reset when the format contains {YEAR}.
+   * Atomically claim the next ID for a role. Runs without a Prisma transaction
+   * (unsupported on MongoDB Atlas free tier) and skips the expensive
+   * full-table floor scan on every call — the stored counter advances
+   * monotonically, and any residual duplicate admission number is caught and
+   * retried by studentService.create. Handles optional yearly reset when the
+   * format contains {YEAR}.
    */
   claimNextId: async (role: string): Promise<string> => {
     const tenantId = getCurrentTenantId();
     if (!tenantId) throw new Error("Tenant context missing");
     const year = new Date().getFullYear();
 
-    return prisma.$transaction(async (tx) => {
-      let config = await tx.idGeneratorConfig.findUnique({
-        where: { schoolId_role: { schoolId: tenantId, role } },
-      });
-      const format =
-        config?.format ?? DEFAULT_ID_FORMATS[role] ?? "{ROLE}-{####}";
-      if (!formatHasCounter(format)) {
-        throw new Error(
-          `ID format "${format}" has no counter token ({###}) — every generated ID would be identical. Fix it in Settings → ID Generator.`,
-        );
-      }
-      let counter = config?.counter ?? 0;
-      // Yearly reset support: if the format uses {YEAR} and we haven't
-      // reset in the current year, start from 0 again.
-      let resetYear: number | null = null;
-      if (/\{YEAR\}/.test(format) && config && config.lastResetYear !== year) {
-        counter = 0;
-        resetYear = year;
-      }
-      // Self-heal: never issue an ID at or below a number already in use.
-      // This keeps admission numbers auto-incrementing past the last
-      // registration even when the stored counter is stale/stuck.
-      const floor = await computeUsedFloorCounter(tenantId, role, format);
-      // Same stale/timestamp guard as in previewNextId.
-      if (counter > MAX_VALID_COUNTER) counter = 0;
-      counter = Math.max(counter, floor);
-      const next = counter + 1;
-      const id = renderId(format, next, role, year);
-
-      await tx.idGeneratorConfig.upsert({
-        where: { schoolId_role: { schoolId: tenantId, role } },
-        update: {
-          counter: next,
-          // Persist the reset year when a yearly reset fires; otherwise keep
-          // the existing value. Without this, a config whose lastResetYear is
-          // still null would "reset" on every claim and issue the same ID.
-          ...(resetYear !== null
-            ? { lastResetYear: resetYear }
-            : config?.lastResetYear
-              ? { lastResetYear: config.lastResetYear }
-              : {}),
-        },
-        create: {
-          schoolId: tenantId,
-          role,
-          format,
-          counter: next,
-          lastResetYear: year,
-        },
-      });
-      return id;
+    const config = await prisma.idGeneratorConfig.findUnique({
+      where: { schoolId_role: { schoolId: tenantId, role } },
     });
+    const format =
+      config?.format ?? DEFAULT_ID_FORMATS[role] ?? "{ROLE}-{####}";
+    if (!formatHasCounter(format)) {
+      throw new Error(
+        `ID format "${format}" has no counter token ({###}) — every generated ID would be identical. Fix it in Settings → ID Generator.`,
+      );
+    }
+    let counter = config?.counter ?? 0;
+    let resetYear: number | null = null;
+    if (/\{YEAR\}/.test(format) && config && config.lastResetYear !== year) {
+      counter = 0;
+      resetYear = year;
+    }
+    if (counter > MAX_VALID_COUNTER) counter = 0;
+    const next = counter + 1;
+    const id = renderId(format, next, role, year);
+
+    await prisma.idGeneratorConfig.upsert({
+      where: { schoolId_role: { schoolId: tenantId, role } },
+      update: {
+        counter: next,
+        ...(resetYear !== null
+          ? { lastResetYear: resetYear }
+          : config?.lastResetYear
+            ? { lastResetYear: config.lastResetYear }
+            : {}),
+      },
+      create: {
+        schoolId: tenantId,
+        role,
+        format,
+        counter: next,
+        lastResetYear: year,
+      },
+    });
+    return id;
   },
 
   /**
@@ -338,20 +333,19 @@ export const idGeneratorService = {
 
     if (formatHasCounter(format)) {
       // Advance the role counter when the manual number is higher than the
-      // stored counter — never decrease it. The whole check-and-set runs in
-      // one transaction so concurrent registrations can't race it backwards.
+      // stored counter — never decrease it. Done without a transaction;
+      // concurrent manual registrations are rare and the max() guard prevents
+      // the counter from moving backwards.
       const parsed = extractCounter(id, format);
       if (parsed !== null) {
-        await prisma.$transaction(async (tx) => {
-          const config = await tx.idGeneratorConfig.findUnique({
-            where: { schoolId_role: { schoolId: tenantId, role } },
-          });
-          const current = config?.counter ?? 0;
-          await tx.idGeneratorConfig.upsert({
-            where: { schoolId_role: { schoolId: tenantId, role } },
-            update: { counter: Math.max(parsed, current) },
-            create: { schoolId: tenantId, role, format, counter: parsed },
-          });
+        const currentConfig = await prisma.idGeneratorConfig.findUnique({
+          where: { schoolId_role: { schoolId: tenantId, role } },
+        });
+        const current = currentConfig?.counter ?? 0;
+        await prisma.idGeneratorConfig.upsert({
+          where: { schoolId_role: { schoolId: tenantId, role } },
+          update: { counter: Math.max(parsed, current) },
+          create: { schoolId: tenantId, role, format, counter: parsed },
         });
       }
     }

@@ -16,6 +16,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_STUDENT_AVATAR = void 0;
 exports.parseReportCardDefaults = parseReportCardDefaults;
 exports.buildTemplateData = buildTemplateData;
+exports.automaticPerformanceRemarks = automaticPerformanceRemarks;
 exports.renderTemplateHtml = renderTemplateHtml;
 exports.renderPdf = renderPdf;
 exports.generateReportCardPdf = generateReportCardPdf;
@@ -51,6 +52,14 @@ const esc = (v) => String(v ?? "")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+function renderPrincipalSignature(value, insideTag) {
+    const signature = String(value ?? "");
+    if (insideTag)
+        return esc(signature);
+    if (!/^https:\/\/res\.cloudinary\.com\/[^\s"'<>]+$/i.test(signature))
+        return esc(signature);
+    return `<img src="${esc(signature)}" alt="Principal signature" />`;
+}
 /** Gather everything the template placeholders can bind to — from existing models only. */
 async function buildTemplateData(opts, defaults = defaultReportTemplateService_1.DEFAULT_REPORT_CARD_DEFAULTS) {
     const student = await prisma_1.default.student.findUnique({
@@ -94,13 +103,23 @@ async function buildTemplateData(opts, defaults = defaultReportTemplateService_1
         include: { subject: { select: { name: true } } },
         orderBy: { subjectId: "asc" },
     });
+    // Grading scales for this student's class (assigned group wins, else
+    // school-wide ungrouped scales). Grades are recomputed from the total at
+    // render time so stale stored grade strings never show on the card.
+    const classScales = await prisma_1.default.gradingScale.findMany({
+        where: student.class?.gradingScaleGroupId
+            ? { groupId: student.class.gradingScaleGroupId }
+            : { groupId: null, schoolId: student.schoolId },
+        orderBy: { minScore: "desc" },
+    });
+    const scaleFor = (score) => classScales.find((s) => score >= s.minScore && score <= s.maxScore);
     const rows = results.map((r, idx) => {
         const rowIndex = idx + 1;
         const subjectName = r.subject?.name || "—";
         const ca = String(r.ca);
         const exam = String(r.exam);
         const total = String(r.total);
-        const grade = r.grade || "—";
+        const grade = scaleFor(r.total)?.grade || r.grade || "—";
         const remark = gradeRemark(r.total);
         return {
             // Canonical schema (see aiReportTemplateService.SUPPORTED_PLACEHOLDERS)
@@ -136,6 +155,9 @@ async function buildTemplateData(opts, defaults = defaultReportTemplateService_1
     const totalScore = rows.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
     const subjectCount = rows.length;
     const average = subjectCount > 0 ? totalScore / subjectCount : 0;
+    const automaticRemarks = subjectCount > 0
+        ? automaticPerformanceRemarks(average, classScales)
+        : { teacher: "", principal: "" };
     // Class position + size: rank students in the same arm by total score.
     let position = "—";
     let studentCount = "—";
@@ -264,13 +286,17 @@ async function buildTemplateData(opts, defaults = defaultReportTemplateService_1
             teacherName: esc(reportCardDetails?.formTeacherName ||
                 student.arm?.teacher?.name ||
                 defaults.formTeacherName),
-            teacher: esc(reportCardDetails?.teacherRemark || defaults.teacherRemark),
+            teacher: esc(reportCardDetails?.teacherRemark ||
+                defaults.teacherRemark ||
+                automaticRemarks.teacher),
             principalName: esc(reportCardDetails?.principalName || defaults.principalName),
-            principal: esc(reportCardDetails?.principalRemark || defaults.principalRemark),
+            principal: esc(reportCardDetails?.principalRemark ||
+                defaults.principalRemark ||
+                automaticRemarks.principal),
         },
         signatures: {
             teacher: "",
-            principal: esc(reportCardDetails?.principalSignature || defaults.principalSignature),
+            principal: reportCardDetails?.principalSignature || defaults.principalSignature,
             stamp: "",
         },
         grade: { details: gradeDetails },
@@ -292,6 +318,50 @@ function gradeRemark(total) {
     if (total >= 45)
         return "Fair";
     return "Needs improvement";
+}
+function automaticPerformanceRemarks(average, scales) {
+    const scaleIndex = scales.findIndex((scale) => average >= scale.minScore && average <= scale.maxScore);
+    const position = scaleIndex >= 0 && scales.length > 0
+        ? scaleIndex / scales.length
+        : null;
+    const band = position === null
+        ? average >= 75
+            ? "excellent"
+            : average >= 65
+                ? "good"
+                : average >= 50
+                    ? "satisfactory"
+                    : "support"
+        : position < 0.25
+            ? "excellent"
+            : position < 0.5
+                ? "good"
+                : position < 0.75
+                    ? "satisfactory"
+                    : "support";
+    const score = `${average.toFixed(1)}%`;
+    switch (band) {
+        case "excellent":
+            return {
+                teacher: `Excellent achievement this term with an average of ${score}. Keep up the consistent effort.`,
+                principal: `An excellent result this term (average: ${score}). Maintain this high standard.`,
+            };
+        case "good":
+            return {
+                teacher: `Good progress this term with an average of ${score}. Keep building on this effort.`,
+                principal: `A good result this term (average: ${score}). Continue striving for improvement.`,
+            };
+        case "satisfactory":
+            return {
+                teacher: `Satisfactory progress with an average of ${score}. More regular practice will support improvement.`,
+                principal: `A satisfactory result (average: ${score}). Greater consistency is encouraged next term.`,
+            };
+        default:
+            return {
+                teacher: `An average of ${score} shows more regular study and support are needed. Keep working steadily.`,
+                principal: `Further improvement is needed (average: ${score}). A consistent study plan is recommended.`,
+            };
+    }
 }
 /** Grade letter via the school's grading scales (same logic as resultService.computeGrade). */
 async function gradeFor(score, classId) {
@@ -322,7 +392,7 @@ async function gradeFor(score, classId) {
 // ------------------------------ Data binding ------------------------------
 /** Fill simple {{placeholders}} (everything except the dynamic-rows tokens). */
 function bindSimple(html, data) {
-    return html.replace(/\{\{([^}]+)\}\}/g, (match, key) => {
+    return html.replace(/\{\{([^}]+)\}\}/g, (match, key, offset) => {
         const k = key.trim();
         // Preserve tokens handled elsewhere:
         //  - results.rows       → the dynamic <tbody> marker (bindRows)
@@ -337,6 +407,10 @@ function bindSimple(html, data) {
         let cur = data;
         for (const p of parts)
             cur = cur?.[p];
+        if (k === "signatures.principal") {
+            const prefix = html.slice(0, offset);
+            return renderPrincipalSignature(cur, prefix.lastIndexOf("<") > prefix.lastIndexOf(">"));
+        }
         return cur === undefined || cur === null ? "" : String(cur);
     });
 }

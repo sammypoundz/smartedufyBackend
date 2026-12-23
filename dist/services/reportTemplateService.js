@@ -207,14 +207,29 @@ exports.reportTemplateService = {
             data: { isDefault: true },
         });
     },
-    /** Delete allowed only when no active assignments reference the template. */
-    async delete(id) {
+    /** Delete templates with no live or historical report-card references. */
+    async delete(id, schoolId) {
+        const template = await prisma_1.default.reportCardTemplate.findFirst({
+            where: { id, schoolId },
+            select: { id: true },
+        });
+        if (!template)
+            throw Object.assign(new Error("Template not found"), { status: 404 });
         const assignments = await prisma_1.default.reportCardAssignment.count({
-            where: { templateId: id, isActive: true },
+            where: { templateId: id, schoolId, isActive: true },
         });
         if (assignments > 0) {
             throw Object.assign(new Error("Cannot delete — template is actively assigned to classes. Archive it instead."), { status: 409 });
         }
+        const generatedCards = await prisma_1.default.generatedReportCard.count({
+            where: { templateId: id, schoolId },
+        });
+        if (generatedCards > 0) {
+            throw Object.assign(new Error("Cannot delete — generated report cards reference this template. Archive it to preserve historical cards."), { status: 409 });
+        }
+        await prisma_1.default.reportCardAssignment.deleteMany({
+            where: { templateId: id, schoolId, isActive: false },
+        });
         return prisma_1.default.reportCardTemplate.delete({ where: { id } });
     },
     async archive(id) {

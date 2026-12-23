@@ -1,7 +1,7 @@
 import prisma from '../config/db';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { getCurrentTenantId } from '../utils/tenantContext';
+import { getCurrentTenantId, tenantStorage } from '../utils/tenantContext';
 import { syncService } from './syncService';
 
 /*
@@ -113,46 +113,75 @@ async function createStudentUser(tenantId: string, name: string): Promise<{ id: 
  * school passes the scoped check yet fails the insert).
  */
 async function allocateStudentCode(after = 0): Promise<string> {
-  const highest = await prisma.student.findFirst({
-    where: { studentCode: { not: null } },
-    orderBy: { studentCode: 'desc' },
-    select: { studentCode: true },
-  });
+  // Find the GLOBAL highest code — the unique index on studentCode spans all
+  // schools, so "highest" must be computed across schools too. The Prisma
+  // tenant middleware would scope this findFirst to the current school, and a
+  // school whose own highest code is low (e.g. STD-000002) would keep
+  // proposing codes owned by other schools (STD-000405+), failing the insert
+  // and re-scanning 200 times. Clearing tenant context makes the scan global,
+  // so the first proposal is already above every code in the database.
+  const highest = await (tenantStorage as any).run(undefined, () =>
+    prisma.student.findFirst({
+      where: { studentCode: { not: null } },
+      orderBy: { studentCode: 'desc' },
+      select: { studentCode: true },
+    }),
+  );
   const last = highest?.studentCode?.match(/^STD-(\d+)$/);
   let next = Math.max(after, last ? parseInt(last[1], 10) : 0);
-  for (let i = 0; i < 1000; i++) {
-    next += 1;
-    const code = `STD-${String(next).padStart(6, '0')}`;
-    if (!(await prisma.student.findUnique({ where: { studentCode: code } }))) {
-      return code;
-    }
-  }
-  // Extremely large datasets: fall back to randomness (still STD-prefixed).
-  return `STD-${Date.now().toString().slice(-9).padStart(6, '0')}`;
+  next += 1;
+  return `STD-${String(next).padStart(6, '0')}`;
 }
 
-/** Translate the Mongo duplicate-key error on Student.studentCode into a
- *  retryable signal so the caller can allocate a fresh code and retry.
- *  Matches BOTH the structured P2002 target and the raw Prisma message
- *  ("Unique constraint failed on the constraint: `Student_studentCode_key`"),
- *  because meta.target is not reliably populated on every connector. */
+/** Normalise err.meta?.target into an array of strings (it may be a string,
+ *  an array, or missing entirely depending on the Prisma connector). */
+function metaTarget(err: any): string[] {
+  if (!err?.meta?.target) return [];
+  const t = err.meta.target;
+  return Array.isArray(t) ? t.map((x: any) => String(x)) : [String(t)];
+}
+
+/** True when a `student.create` failed with any unique-constraint violation.
+ *  Since the admission-number dup is checked separately ahead of this, any
+ *  remaining unique-constraint error on `student.create` is a `studentCode`
+ *  conflict (a `userId` conflict cannot occur because `createStudentUser`
+ *  always allocates a fresh User). Matches Prisma P2002, MongoDB E11000, and
+ *  generic "unique constraint"/"duplicate key" messages because meta.target is
+ *  not reliably populated across connectors. */
 function isStudentCodeDupError(err: any): boolean {
   if (!err) return false;
-  if (err.code === 'P2002' && Array.isArray(err.meta?.target)) {
-    if (err.meta.target.some((t: string) => String(t).includes('studentCode'))) return true;
-  }
   const msg = typeof err.message === 'string' ? err.message : '';
-  return msg.includes('studentCode') || msg.includes('Student_studentCode_key');
+  const lower = msg.toLowerCase();
+  return (
+    err.code === 'P2002' ||
+    lower.includes('unique constraint') ||
+    lower.includes('duplicate key') ||
+    lower.includes('e11000') ||
+    lower.includes('studentcode') ||
+    lower.includes('studentcode_key') ||
+    lower.includes("studentcode_1")
+  );
 }
 
 /** Translate the Mongo duplicate-key error on the school-scoped admission
  *  number index into a friendly, school-local message. */
 function isAdmissionDupError(err: any): boolean {
+  if (!err) return false;
+  if (err.code === 'P2002') {
+    if (metaTarget(err).some((t) => t.toLowerCase().includes('admissionnumber'))) return true;
+  }
+  const msg = typeof err.message === 'string' ? err.message : '';
   return (
-    err?.code === 'P2002' &&
-    Array.isArray(err?.meta?.target) &&
-    err.meta.target.some((t: string) => String(t).includes('admissionNumber'))
+    msg.toLowerCase().includes('admissionnumber') ||
+    msg.toLowerCase().includes('school_admissionnumber_unique')
   );
+}
+
+/** Return true when a P2002 on student.create is most likely a studentCode
+ *  conflict (the only unique field that races on a fresh create besides the
+ *  pre-checked admission number). */
+function isLikelyStudentCodeDup(err: any): boolean {
+  return err?.code === 'P2002' && !isAdmissionDupError(err);
 }
 
 export const studentService = {
@@ -289,7 +318,7 @@ export const studentService = {
         });
         return created;
       } catch (err: any) {
-        if (isStudentCodeDupError(err)) {
+        if (isStudentCodeDupError(err) || isLikelyStudentCodeDup(err)) {
           lastCodeError = err;
           // The code we just tried is taken (possibly by another school —
           // the school-scoped free-check can't see it). Record its number

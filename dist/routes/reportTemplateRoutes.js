@@ -99,6 +99,17 @@ const templateUpload = (0, multer_1.default)({
             cb(new Error("Only PDF, PNG or JPG report card designs are allowed."));
     },
 });
+const signatureUpload = (0, multer_1.default)({
+    storage: multer_1.default.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+        const ok = ["image/png", "image/jpeg", "image/webp"].includes(file.mimetype);
+        if (ok)
+            cb(null, true);
+        else
+            cb(new Error("Only PNG, JPG or WEBP signature images are allowed."));
+    },
+});
 // ---------------------------------------------------------------- helpers
 function requireAuth(req) {
     if (!req.user)
@@ -244,6 +255,23 @@ router.post("/report-templates/upload", auth_1.authMiddleware, (0, auth_1.privil
     }
     catch (err) {
         handleError(res, err, "Upload failed");
+    }
+});
+/** POST /api/report-templates/signature-upload — Upload a school signature image. */
+router.post("/report-templates/signature-upload", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), signatureUpload.single("file"), async (req, res) => {
+    try {
+        const tenantId = requireTenant(req);
+        const file = req.file;
+        if (!file)
+            return res.status(400).json({ error: "No signature image uploaded." });
+        const stored = await (0, cloudinaryStorage_1.uploadBuffer)(file.buffer, {
+            folder: `report-signatures/${tenantId}`,
+            resourceType: "image",
+        });
+        res.json({ url: stored.url });
+    }
+    catch (err) {
+        handleError(res, err, "Failed to upload principal signature");
     }
 });
 function countPdfPagesFromBuffer(buf) {
@@ -461,8 +489,8 @@ router.post("/report-templates/:id/archive", auth_1.authMiddleware, (0, auth_1.p
 /** DELETE /api/report-templates/:id */
 router.delete("/report-templates/:id", auth_1.authMiddleware, (0, auth_1.privilegeGuard)("reports"), async (req, res) => {
     try {
-        requireTenant(req);
-        await reportTemplateService_1.reportTemplateService.delete(getString(req.params.id));
+        const tenantId = requireTenant(req);
+        await reportTemplateService_1.reportTemplateService.delete(getString(req.params.id), tenantId);
         res.json({ success: true });
     }
     catch (err) {
@@ -500,6 +528,7 @@ router.get("/report-templates/:id/preview", auth_1.authMiddleware, (0, auth_1.pr
 /** Lightweight sample data (no DB writes, no student PII). */
 function sampleData(defaults) {
     const esc = (s) => s;
+    const sampleRemarks = (0, reportCardRenderService_1.automaticPerformanceRemarks)(81.3, []);
     const data = {
         school: {
             name: esc("Sample International School"),
@@ -600,9 +629,9 @@ function sampleData(defaults) {
         },
         remarks: {
             teacherName: defaults.formTeacherName,
-            teacher: defaults.teacherRemark,
+            teacher: defaults.teacherRemark || sampleRemarks.teacher,
             principalName: defaults.principalName,
-            principal: defaults.principalRemark,
+            principal: defaults.principalRemark || sampleRemarks.principal,
         },
         signatures: { teacher: "", principal: defaults.principalSignature, stamp: "" },
         grade: { details: "A1 = 75–100, B2 = 70–75, B3 = 65–70, C4 = 60–65, C5 = 55–60, C6 = 50–55, D7 = 45–50, E8 = 40–45, F9 = 0–40" },

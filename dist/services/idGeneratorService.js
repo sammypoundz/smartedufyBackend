@@ -131,6 +131,13 @@ async function computeUsedFloorCounter(tenantId, role, format) {
     return max;
 }
 exports.idGeneratorService = {
+    /**
+     * Highest counter value already in use for a role in the given school.
+     * Exposed so bulk callers (e.g. onboarding batch registration) can compute
+     * the floor ONCE and pass it into claimNextId instead of re-scanning all
+     * rows per student.
+     */
+    computeUsedFloorCounter,
     /** All configs for the current school, keyed by role. */
     getAllConfigs: async () => {
         const tenantId = (0, tenantContext_1.getCurrentTenantId)();
@@ -216,7 +223,7 @@ exports.idGeneratorService = {
      * transaction and MongoDB applies the transaction's write atomically.
      * Handles optional yearly reset when the format contains {YEAR}.
      */
-    claimNextId: async (role) => {
+    claimNextId: async (role, opts) => {
         const tenantId = (0, tenantContext_1.getCurrentTenantId)();
         if (!tenantId)
             throw new Error("Tenant context missing");
@@ -240,7 +247,9 @@ exports.idGeneratorService = {
             // Self-heal: never issue an ID at or below a number already in use.
             // This keeps admission numbers auto-incrementing past the last
             // registration even when the stored counter is stale/stuck.
-            const floor = await computeUsedFloorCounter(tenantId, role, format);
+            // An explicit floor (precomputed by a bulk caller) skips the expensive
+            // full-table scan — see computeUsedFloorCounter.
+            const floor = opts?.floor ?? (await computeUsedFloorCounter(tenantId, role, format));
             // Same stale/timestamp guard as in previewNextId.
             if (counter > MAX_VALID_COUNTER)
                 counter = 0;

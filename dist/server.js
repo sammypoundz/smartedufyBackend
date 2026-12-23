@@ -78,6 +78,8 @@ app.use(express_1.default.json({
 }));
 // Serve uploaded files
 app.use('/uploads', express_1.default.static(path_1.default.join(__dirname, '../uploads')));
+// Explicit scoresheet route (defensive — the static middleware above already covers it)
+app.use('/uploads/scoresheets', express_1.default.static(path_1.default.join(__dirname, '../uploads/scoresheets')));
 // ---------- Public routes (no authentication required) ----------
 app.get('/api/health', (req, res) => {
     res.json({ status: 'OK', message: 'SmartEdufy API is running' });
@@ -102,6 +104,10 @@ app.use('/api/v1', paymentRoutes_1.default);
 // request) or tenantMiddleware (which demands an X-Tenant-ID header).
 app.use('/api/platform', platformRoutes_1.default);
 app.use('/api/platform/onboarding', platformOnboardingRoutes_1.default);
+const platformScoresheetRoutes_1 = __importDefault(require("./routes/platformScoresheetRoutes"));
+app.use('/api/platform/scoresheet-imports', platformScoresheetRoutes_1.default);
+const platformAiSubjectRoutes_1 = __importDefault(require("./routes/platformAiSubjectRoutes"));
+app.use('/api/platform/ai-subjects', platformAiSubjectRoutes_1.default);
 // ---------- Global authentication & tenant middleware ----------
 app.use(auth_2.authMiddleware); // sets req.user
 app.use(tenant_1.tenantMiddleware); // sets tenant context & validates user belongs to tenant
